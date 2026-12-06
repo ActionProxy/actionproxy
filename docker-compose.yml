@@ -3,6 +3,9 @@ services:
     build:
       context: .
     environment:
+      # This recipe is a loopback-published mock demo, never a production deployment.
+      NODE_ENV: development
+      ACTIONPROXY_DEPLOYMENT_MODE: local
       ACTIONPROXY_AUTH_MODE: none
       ACTIONPROXY_ALLOW_UNSAFE_LOCAL_BIND: "true"
       ACTIONPROXY_DATA_DIR: /data

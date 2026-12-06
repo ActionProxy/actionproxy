@@ -13,7 +13,7 @@
     "url": "https://github.com/ActionProxy/actionproxy/issues"
   },
   "engines": {
-    "node": ">=22 <25"
+    "node": ">=24.23.0 <25"
   },
   "packageManager": "pnpm@11.10.0",
   "scripts": {
@@ -61,7 +61,13 @@
     "test:supply-chain": "node --test scripts/supply-chain.test.mjs scripts/run-postgres-release-tests.test.mjs",
     "verify:oss-boundary": "node scripts/verify-public-export.mjs . --checkout --strict",
     "verify:tracked-checkout": "node scripts/attest-public-checkout.mjs .",
-    "workflow:check": "node scripts/check-workflow-actions.mjs"
+    "workflow:check": "node scripts/check-workflow-actions.mjs",
+    "pqc:workflow": "corepack pnpm --filter @actionproxy/server exec node --import tsx ../../examples/pqc-reference/workflow.ts",
+    "pqc:benchmark": "corepack pnpm --filter @actionproxy/server exec node --import tsx ../../examples/pqc-reference/benchmark.ts",
+    "pqc:audit": "corepack pnpm --filter @actionproxy/server exec node --import tsx ../../scripts/pqc-audit.ts",
+    "pqc:mac-keygen": "corepack pnpm --filter @actionproxy/server exec node --import tsx src/security/mac-keygen.ts",
+    "pqc:trust": "corepack pnpm --filter @actionproxy/server exec node --import tsx ../../scripts/pqc-trust.ts",
+    "pqc:tls": "node examples/pqc-reference/tls.mjs --probe"
   },
   "devDependencies": {
     "@readme/openapi-parser": "6.3.0",

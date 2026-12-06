@@ -8,7 +8,7 @@ architecture invariants, focused validation commands, and manifest rules.
 
 ## Development setup
 
-Use Node.js 24 for development; CI also tests Node.js 22.
+Use Node.js 24.23.0 (the pinned development and CI runtime).
 
 ```bash
 corepack enable

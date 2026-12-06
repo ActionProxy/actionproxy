@@ -13,6 +13,7 @@ export const COMMUNITY_ROUTE_SOURCES = Object.freeze([
   "apps/server/src/routes/approvers.ts",
   "apps/server/src/routes/audit.ts",
   "apps/server/src/routes/auth.ts",
+  "apps/server/src/routes/pqc-readiness.ts",
   "apps/server/src/routes/authorized-actions.ts",
   "apps/server/src/routes/dashboard.ts",
   "apps/server/src/routes/execution-grants.ts",
@@ -42,6 +43,7 @@ const route = (method, routePath, tag, summary, options = {}) =>
  */
 export const COMMUNITY_HTTP_OPERATIONS = Object.freeze([
   route("get", "/health", "System", "Check server health", { auth: false, success: "Health" }),
+  route("get", "/v1/security/pqc-readiness", "Operator console", "Inspect secret-free PQC capability and unresolved deployment dependencies"),
   route("get", "/v1/me", "Authentication", "Inspect the authenticated principal", { success: "Me" }),
   route("post", "/v1/service-accounts", "Authentication", "Create a service account", { body: "CreateServiceAccount" }),
   route("post", "/v1/service-accounts/{id}/keys", "Authentication", "Create a service-account API key", { body: "CreateApiKey", bodyOptional: true }),

@@ -89,6 +89,15 @@ export function registerSecurityHooks(
 
     enforceRateLimit(buckets, request, config.auth.rateLimit);
 
+    if (config.auth.pqc?.profile === 'pqc_required') {
+      const pathname = request.routeOptions.url ?? (request.url.split('?')[0] ?? '');
+      // Fail before public-route exemptions or any channel/credential side effects.
+      if (/^\/v1\/(?:slack|telegram|integrations|service-accounts)(?:\/|$)/u.test(pathname) ||
+          /^\/v1\/approvers\/.*\/(?:telegram|slack)/u.test(pathname)) {
+        return reply.status(403).send({ error: 'pqc_profile_route_disabled', message: 'This identity/integration route is disabled by the PQC-required profile.' });
+      }
+    }
+
     if (isMcpEndpoint(request)) {
       if (!config.mcp?.streamableHttp?.enabled) return;
       try {
@@ -182,7 +191,7 @@ function isPublicRequest(request: FastifyRequest): boolean {
 }
 
 function isMcpEndpoint(request: FastifyRequest): boolean {
-  return (request.url.split('?')[0] ?? '') === '/mcp';
+  return (request.routeOptions.url ?? request.url.split('?')[0] ?? '') === '/mcp';
 }
 
 function mcpBearerChallenge(config: AppConfig): string {
@@ -234,7 +243,11 @@ function enforceRateLimit(
   rateLimit: AuthConfig['rateLimit'],
 ): void {
   const now = Date.now();
-  const key = `${request.ip}:${request.method}:${request.url.split('?')[0]}`;
+  const key = `${request.ip}:${request.method}:${request.routeOptions.url ?? 'unmatched'}`;
+  if (buckets.size >= 10_000 && !buckets.has(key)) {
+    for (const [entry, value] of buckets) if (value.resetAt <= now) buckets.delete(entry);
+    if (buckets.size >= 10_000) throw new RateLimitError('Rate limiter capacity reached.');
+  }
   const bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + rateLimit.windowMs });

@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS build
+FROM node:24.23.0-bookworm-slim AS build
 
 WORKDIR /app
 RUN corepack enable
@@ -19,7 +19,7 @@ RUN corepack pnpm --filter @actionproxy/server build
 RUN corepack pnpm --filter @actionproxy/server deploy --prod --legacy /prod/server
 RUN corepack pnpm --filter @actionproxy/mcp-wrapper deploy --prod --legacy /prod/mcp-wrapper
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24.23.0-bookworm-slim AS runtime
 
 WORKDIR /app
 RUN apt-get update \

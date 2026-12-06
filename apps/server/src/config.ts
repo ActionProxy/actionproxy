@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadPqcAuthConfig, type PqcAuthConfig } from './security/pqc-auth-config';
+import { parseMacKeyringConfig, MacKeyring, type MacKeyringConfig } from './security/mac-keyring';
 import { normalizeEmailPublicBaseUrl } from './integrations/email/public-base-url';
 
 export type StorageMode = 'memory' | 'sqlite' | 'postgres';
@@ -44,6 +46,7 @@ export interface AppConfig {
     mode: DeploymentMode;
   };
   auth?: {
+    pqc?: PqcAuthConfig;
     allowedCorsOrigins: string[];
     bootstrapAdminApiKey?: string;
     mode: AuthMode;
@@ -65,7 +68,9 @@ export interface AppConfig {
     slackUserMap: Record<string, SlackUserMapping>;
     workspaceId: string;
   };
+  macKeys?: MacKeyringConfig;
   executionGrants?: {
+    macKeys?: MacKeyringConfig;
     secret: string;
     ttlSeconds: number;
   };
@@ -219,7 +224,9 @@ export function loadConfig(): AppConfig {
         ),
       },
     },
+    macKeys: loadMacKeys(),
     auth: {
+      pqc: loadPqcAuthConfig(),
       allowedCorsOrigins: splitCsv(productEnv('CORS_ORIGINS')),
       bootstrapAdminApiKey: productEnv('BOOTSTRAP_ADMIN_API_KEY'),
       mode: authMode,
@@ -306,14 +313,20 @@ export function loadConfig(): AppConfig {
 }
 
 export function withConfigDefaults(config: AppConfig): ResolvedAppConfig {
+  if (config.macKeys && config.executionGrants?.macKeys &&
+      JSON.stringify(config.macKeys) !== JSON.stringify(config.executionGrants.macKeys)) {
+    throw new Error('Configure one consistent MAC keyring for the gateway.');
+  }
+  const macKeys = config.macKeys ?? config.executionGrants?.macKeys;
   return {
     ...config,
+    macKeys,
     allowUnsafeLocalBind: config.allowUnsafeLocalBind ?? false,
     auth: config.auth ?? defaultAuthConfig(),
     deployment: config.deployment ?? {
       mode: (config.auth?.mode ?? 'none') === 'none' ? 'local' : 'self_hosted',
     },
-    executionGrants: config.executionGrants ?? defaultExecutionGrantConfig(),
+    executionGrants: { ...(config.executionGrants ?? defaultExecutionGrantConfig()), macKeys },
     mcp: {
       stdioDiscoveryEnabled: config.mcp?.stdioDiscoveryEnabled ?? false,
       streamableHttp:
@@ -333,6 +346,19 @@ export function assertSafeStartupConfig(
   config: AppConfig,
   options: StartupConfigValidationOptions = {},
 ): void {
+  const strict = config.auth?.pqc?.profile === 'pqc_required';
+  const localLoopbackDemo = config.deployment?.mode === 'local' &&
+    (config.auth?.mode ?? 'none') === 'none' && ['127.0.0.1', '::1', 'localhost'].includes(config.host);
+  const production = process.env.NODE_ENV === 'production' && !localLoopbackDemo;
+  if ((strict || production) && !config.macKeys) {
+    throw new Error('Production and PQC-required deployments require ACTIONPROXY_MAC_KEYS_PATH or ACTIONPROXY_MAC_KEYS_JSON. Legacy development secrets are not permitted.');
+  }
+  if (config.macKeys) new MacKeyring(config.macKeys);
+  if (strict && Object.keys(config.macKeys?.legacy ?? {}).length > 0) {
+    throw new Error('PQC-required deployments must drain and remove legacy MAC verification bridges before startup.');
+  }
+  if (strict && options.injectedMcpAuthentication) throw new Error('PQC-required does not permit injected identity providers.');
+  if (production && config.auth?.mode === 'none') throw new Error('Production requires explicit authentication.');
   assertSafeMcpStreamableHttpConfig(config, options);
   assertSafeQuickstartConfig(config);
   if (
@@ -473,7 +499,7 @@ function assertSafeMcpStreamableHttpConfig(
       );
     }
   }
-  if (!mcp.sessionSecret || Buffer.byteLength(mcp.sessionSecret, 'utf8') < 32) {
+  if (!config.macKeys && (!mcp.sessionSecret || Buffer.byteLength(mcp.sessionSecret, 'utf8') < 32)) {
     throw new Error(
       'ACTIONPROXY_MCP_SESSION_SECRET must contain at least 32 UTF-8 bytes.',
     );
@@ -796,4 +822,16 @@ function parseDotEnvValue(rawValue: string): string {
   }
   const commentIndex = value.indexOf(' #');
   return commentIndex >= 0 ? value.slice(0, commentIndex).trim() : value;
+}
+
+function loadMacKeys(): MacKeyringConfig | undefined {
+  const raw = productEnv('MAC_KEYS_JSON');
+  const filename = productEnv('MAC_KEYS_PATH');
+  if (raw !== undefined && filename !== undefined) throw new Error('Configure exactly one MAC keyring source.');
+  if (!filename) return parseMacKeyringConfig(raw);
+  const info = fs.statSync(filename);
+  if (!info.isFile() || info.size > 32768 || (info.mode & 0o077) !== 0) {
+    throw new Error('MAC keyring must be a private regular file (mode 0600) no larger than 32 KiB.');
+  }
+  return parseMacKeyringConfig(fs.readFileSync(filename, 'utf8'));
 }

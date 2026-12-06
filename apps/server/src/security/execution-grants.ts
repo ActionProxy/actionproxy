@@ -18,6 +18,7 @@ import type {
 } from '../storage/store';
 import { hmacSha256Hex, randomToken, stableStringify, hashJson, safeEqual } from './crypto';
 import { verifyReceipt } from './action-receipts';
+import { MacKeyring, parseMacEnvelope, type MacKeyringConfig } from './mac-keyring';
 import type { TelemetryAttributes, TelemetryRecorder } from '../telemetry/telemetry';
 import {
   executionAttemptOutcome,
@@ -159,7 +160,9 @@ export class ExecutionGrantService {
     if (!Number.isFinite(now.getTime())) throw new Error('Execution grant issuedAt must be a valid timestamp.');
     const expiresAt = new Date(now.getTime() + (input.ttlSeconds ?? this.config.ttlSeconds) * 1000).toISOString();
     const deterministic = input.deterministicSeed
-      ? hmacSha256Hex(this.config.secret, `prepared-execution-grant:${input.deterministicSeed}`)
+      ? this.config.macKeys
+        ? parseMacEnvelope(new MacKeyring(this.config.macKeys).sign('execution_grant_id', input.deterministicSeed))!.tag
+        : hmacSha256Hex(this.config.secret, `prepared-execution-grant:${input.deterministicSeed}`)
       : undefined;
     const grant: ExecutionGrantRecord = {
       actor: input.actor,
@@ -179,7 +182,7 @@ export class ExecutionGrantService {
       toolName: input.toolCall.toolName,
       workspaceId: input.toolCall.workspaceId ?? input.auth?.workspaceId ?? 'default',
     };
-    return { ...grant, signature: signGrant(this.config.secret, grant) };
+    return { ...grant, signature: signGrant(this.config.macKeys ?? this.config.secret, grant) };
   }
 
   /** Emits the post-commit audit/telemetry for a grant published by a store transaction. */
@@ -252,14 +255,14 @@ export class ExecutionGrantService {
       }
       inputHash = hashJson(input.input);
       if (grant.inputHash !== inputHash) throw new ForbiddenError('Execution grant input hash does not match.');
-      if (!safeEqual(grant.signature, signGrant(this.config.secret, grant))) {
+      if (!verifyGrant(this.config.macKeys ?? this.config.secret, grant)) {
         throw new ForbiddenError('Execution grant signature is invalid.');
       }
       let receipt: ActionReceiptRecord | undefined;
       if (grant.receiptId) {
         receipt = await this.store.getActionReceipt(grant.receiptId);
         if (!receipt) throw new ForbiddenError('Execution grant receipt was not found.');
-        if (!verifyReceipt(this.config.secret, receipt)) throw new ForbiddenError('Execution grant receipt signature is invalid.');
+        if (!verifyReceipt(this.config.macKeys ?? this.config.secret, receipt)) throw new ForbiddenError('Execution grant receipt signature is invalid.');
         if (grant.receiptHash && grant.receiptHash !== receipt.receiptHash) {
           throw new ForbiddenError('Execution grant receipt hash does not match.');
         }
@@ -488,7 +491,7 @@ export class ExecutionGrantService {
     if (!grant) throw new NotFoundError(`Execution grant not found: ${grantId}`);
     if (grant.workspaceId !== auth.workspaceId) throw new ForbiddenError('Execution grant is not in this workspace.');
     if (!grant.consumedAt) throw new ConflictError('Execution grant has not been consumed.');
-    if (!safeEqual(grant.signature, signGrant(this.config.secret, grant))) {
+    if (!verifyGrant(this.config.macKeys ?? this.config.secret, grant)) {
       throw new ForbiddenError('Execution grant signature is invalid.');
     }
 
@@ -568,7 +571,7 @@ export class ExecutionGrantService {
     const existingReceipt = grant.receiptId ? await this.store.getActionReceipt(grant.receiptId) : undefined;
     if (grant.receiptId && !existingReceipt) throw new ForbiddenError('Execution grant receipt was not found.');
     if (existingReceipt) {
-      if (!verifyReceipt(this.config.secret, existingReceipt)) throw new ForbiddenError('Execution grant receipt signature is invalid.');
+      if (!verifyReceipt(this.config.macKeys ?? this.config.secret, existingReceipt)) throw new ForbiddenError('Execution grant receipt signature is invalid.');
       if (grant.receiptHash && grant.receiptHash !== existingReceipt.receiptHash) {
         throw new ForbiddenError('Execution grant receipt hash does not match.');
       }
@@ -1050,10 +1053,21 @@ function telemetryForGrant(grant: ExecutionGrantRecord, attributes: TelemetryAtt
   };
 }
 
-function signGrant(secret: string, grant: ExecutionGrantRecord): string {
-  return hmacSha256Hex(
-    secret,
-    stableStringify({
+export function signGrant(secret: string | MacKeyringConfig, grant: ExecutionGrantRecord): string {
+  const message = grantMaterial(grant);
+  return typeof secret === 'string' ? hmacSha256Hex(secret, message) : new MacKeyring(secret).sign('execution_grant', message);
+}
+
+export function verifyGrant(secret: string | MacKeyringConfig, grant: ExecutionGrantRecord): boolean {
+  const message = grantMaterial(grant);
+  if (typeof secret === 'string') return safeEqual(grant.signature, hmacSha256Hex(secret, message));
+  const keyring = new MacKeyring(secret);
+  if (grant.signature.startsWith('apxmac2.')) return keyring.verify('execution_grant', message, grant.signature);
+  return keyring.verifyLegacy('execution_grant', message, grant.signature);
+}
+
+function grantMaterial(grant: ExecutionGrantRecord): string {
+  return stableStringify({
       actor: grant.actor,
       expiresAt: grant.expiresAt,
       id: grant.id,
@@ -1067,8 +1081,7 @@ function signGrant(secret: string, grant: ExecutionGrantRecord): string {
       toolCallId: grant.toolCallId,
       toolName: grant.toolName,
       workspaceId: grant.workspaceId,
-    }),
-  );
+    });
 }
 
 function sameLegacyOutcome(

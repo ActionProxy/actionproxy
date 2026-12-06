@@ -1,4 +1,6 @@
 import Fastify from 'fastify';
+import { createPqcDiagnostics } from './security/pqc-readiness';
+import { registerPqcReadinessRoutes } from './routes/pqc-readiness';
 import { assertSafeStartupConfig, unsafeLocalBindWarning, withConfigDefaults, type AppConfig } from './config';
 import { loadPolicy } from './policy/load-policy';
 import { PolicyManager } from './policy/policy-manager';
@@ -114,11 +116,13 @@ async function buildComposedApp<Modules>(
   extension?: AppExtension<Modules>,
 ) {
   const resolvedConfig = withConfigDefaults(config);
+  const strictPqc = resolvedConfig.auth.pqc?.profile === 'pqc_required';
+  if (strictPqc && extension) throw new Error('PQC-required currently supports the Community boundary only; platform extensions are not in the verified trust scope.');
   const extensionMcpRequestAuthentication = extension?.mcpRequestAuthentication;
   assertSafeStartupConfig(resolvedConfig, {
     injectedMcpAuthentication: extensionMcpRequestAuthentication !== undefined,
   });
-  const app = Fastify({ bodyLimit: 1024 * 1024, logger: { level: resolvedConfig.logLevel } });
+  const app = Fastify({ bodyLimit: 1024 * 1024, routerOptions: { maxParamLength: 256 }, http: { maxHeaderSize: 32 * 1024 }, logger: { level: resolvedConfig.logLevel } });
   const startupWarning = unsafeLocalBindWarning(resolvedConfig);
   if (startupWarning) {
     app.log.warn(startupWarning);
@@ -133,7 +137,9 @@ async function buildComposedApp<Modules>(
   const auditStore = new ChainedAuditStore(stores.auditStore);
   const telemetry = createTelemetryRecorder(resolvedConfig.telemetry);
   const authService = new AuthService(resolvedConfig.auth, store, undefined, extension?.additionalScopes);
+  authService.initialize();
   await authService.ensureWorkspace();
+  const pqcDiagnostics = await createPqcDiagnostics(resolvedConfig, authService, auditStore);
   if (hasCloseHook(store)) {
     app.addHook('onClose', async () => {
       await store.close();
@@ -155,7 +161,7 @@ async function buildComposedApp<Modules>(
   const slackService = new SlackService(() => integrationConfig.getEffectiveSlackConfig());
   const telegramService = new TelegramService(() => integrationConfig.getEffectiveTelegramConfig());
   const emailService = new EmailService(() => integrationConfig.getEffectiveEmailConfig());
-  const approvalChannels = [slackService, telegramService, emailService];
+  const approvalChannels = strictPqc ? [] : [slackService, telegramService, emailService];
   const approvalNotifier = new ApprovalNotificationFanout(approvalChannels);
   let actionProxy: ActionProxyService;
   const executionGrants = new ExecutionGrantService(
@@ -184,6 +190,7 @@ async function buildComposedApp<Modules>(
     policyDetector,
     policyProvider: overrides.policyProvider,
     receiptSigningSecret: resolvedConfig.executionGrants.secret,
+    receiptMacKeys: resolvedConfig.macKeys,
     store,
     telemetry,
     localExecutionMode,
@@ -238,6 +245,7 @@ async function buildComposedApp<Modules>(
     projectHttpError: extension?.projectHttpError,
   });
   await registerHealthRoutes(app);
+  await registerPqcReadinessRoutes(app, pqcDiagnostics);
   if (resolvedConfig.quickstart.enabled) {
     const quickstartStatus = new QuickstartStatusService({
       sessionId: resolvedConfig.quickstart.sessionId!,
@@ -296,16 +304,18 @@ async function buildComposedApp<Modules>(
       configProvider: () => integrationConfig.getEffectiveTelegramConfig(),
     },
   });
-  await registerSlackRoutes(app, actionProxy, {
-    approverDirectory,
-    authService,
-    signingSecretProvider: () => integrationConfig.getSlackSigningSecret(),
-  });
-  await registerTelegramRoutes(app, actionProxy, {
-    approverDirectory,
-    authService,
-    configProvider: () => integrationConfig.getEffectiveTelegramConfig(),
-  });
+  if (!strictPqc) {
+    await registerSlackRoutes(app, actionProxy, {
+      approverDirectory,
+      authService,
+      signingSecretProvider: () => integrationConfig.getSlackSigningSecret(),
+    });
+    await registerTelegramRoutes(app, actionProxy, {
+      approverDirectory,
+      authService,
+      configProvider: () => integrationConfig.getEffectiveTelegramConfig(),
+    });
+  }
   if (extension?.registerRoutes && extensionModules !== undefined) {
     await extension.registerRoutes(context, extensionModules);
   }

@@ -694,6 +694,7 @@ function createSessionAuthority(config: ResolvedAppConfig): McpSessionAuthority 
     // avoids making registration itself conditional and creates no live token.
     return new McpSessionAuthority('disabled-mcp-session-secret-32-bytes', 1);
   }
+  if (config.macKeys) return new McpSessionAuthority(config.macKeys, transport.sessionTtlMs);
   if (!transport.sessionSecret) throw new Error('MCP session secret is required.');
   return new McpSessionAuthority(transport.sessionSecret, transport.sessionTtlMs);
 }
