@@ -11,7 +11,7 @@ const identifier = z.string().min(1).max(256);
 const keyIdentifier = identifier.regex(/^[A-Za-z0-9._:-]+$/);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const issuer = z.string().url().max(2048);
-const key = z.record(z.unknown());
+const key = z.record(z.string(), z.unknown());
 const bundleSchema = z.object({
   version: z.literal('actionproxy.oidc-trust.v1'),
   revision: revision.refine((value) => value > 0),

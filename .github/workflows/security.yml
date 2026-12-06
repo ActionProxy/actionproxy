@@ -26,7 +26,7 @@ permissions:
 jobs:
   first-run-macos:
     name: first-run concierge (macOS, Node ${{ matrix.node-version }})
-    runs-on: macos-14
+    runs-on: macos-15
     permissions:
       contents: read
     strategy:

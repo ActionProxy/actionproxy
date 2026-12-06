@@ -77,7 +77,7 @@ const emailUpdateSchema = z.object({
 const toolIntegrationUpdateSchema = z.object({
   displayName: z.string().optional(),
   enabled: z.boolean().optional(),
-  values: z.record(z.string()).optional(),
+  values: z.record(z.string(), z.string()).optional(),
 }).strict();
 
 const mcpProfileSchema = z.object({
@@ -92,12 +92,12 @@ const mcpProfileSchema = z.object({
   }).strict(),
   id: z.string().optional(),
   name: z.string().optional(),
-  policies: z.record(z.object({ approval: z.enum(['deny', 'never', 'required']) })).optional(),
+  policies: z.record(z.string(), z.object({ approval: z.enum(['deny', 'never', 'required']) })).optional(),
   server: z.object({
     args: z.array(z.string()).optional(),
     command: z.string().min(1),
     cwd: z.string().optional(),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     name: z.string().min(1),
     requestTimeoutMs: z.number().int().positive().optional(),
   }).strict(),

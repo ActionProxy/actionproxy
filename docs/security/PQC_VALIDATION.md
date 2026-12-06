@@ -1,14 +1,14 @@
 # PQC validation evidence
 
 Date: 6 December 2026. Branch: `feature/pqc-readiness-20261206`. Public integration
-base: `5d54524`. Local public-candidate validation preserves the existing
-security dependency updates, including Vitest 4.1.11 and Fastify 5.12.5.
-This is not a claim that GitHub CI or a production deployment has passed.
+base: `5d54524`. The initial public candidate was `98fdd11`; the later
+dependency corrections described below require a new remote validation run.
+This is not a claim that every GitHub check or a production deployment has passed.
 No live configuration, secrets, providers or customer settings were changed.
 
 ## Public candidate validation
 
-On the pinned runtime, the complete public `corepack pnpm test` run passed:
+For initial candidate `98fdd11`, the complete public `corepack pnpm test` run passed:
 706 server, 50 web, 76 MCP-wrapper and 36 SDK tests, plus the root CLI,
 contract, supply-chain and example suites. The 28 optional Postgres and three
 opt-in macOS TTY tests remain skipped. All public workspace typechecks and
@@ -21,6 +21,39 @@ issuer check (including RSA rejection), and 1,600-request benchmark smoke also
 passed. Integration exposed a CommonJS packaging difference in three reference
 entrypoints; explicit async entrypoints fixed it without changing root module
 semantics or adding packages. Docker and zero-skip Postgres remain unrun locally.
+
+The [first remote run](https://github.com/ActionProxy/actionproxy/actions/runs/47681052447)
+also passed the full test/type/build sequence, PQC TLS proof, 32 browser checks
+(four visual opt-in checks skipped), packaged-wrapper smoke, secret scan and
+workflow lint. Its [Docker job](https://github.com/ActionProxy/actionproxy/actions/runs/47681052447/job/146181931150)
+passed memory lifecycle, runtime boundary and SQLite restart/persistence smoke
+on the Node 24.23.0 image. Its [Postgres job](https://github.com/ActionProxy/actionproxy/actions/runs/47681052447/job/146181931196)
+passed 58 tests across all five required storage/MCP files with zero skips on
+Postgres 16.16. These results apply to `98fdd11`, before the dependency corrections.
+
+The initial run was not fully green: the dependency gate blocked four high
+advisories, and the macOS job could not start on the retired `macos-14` runner.
+The correction selects `macos-15` and updates Zod to 4.6.6, Vite to 6.4.5,
+ws to 8.23.0, source-map-js to 1.2.2, fast-uri to 3.1.9 and the public Vitest
+lock resolution to 4.1.12. Zod record schemas now declare string keys explicitly;
+an API regression checks nested JSON preservation, 400 errors, the existing
+flattened error envelope and zero action creation for invalid records.
+The corrected dependency audit passes with one low Fastify advisory and no
+moderate reviews or high/critical exceptions. The complete corrected public suite
+passed locally: 707 server, 50 web, 76 MCP-wrapper and 36 SDK tests, plus root CLI,
+contract, supply-chain and example suites; 28 optional Postgres and three opt-in
+macOS TTY checks remain skipped locally. The 178 focused migration tests,
+workspace typechecks, builds and offline contract checks also passed. The
+injected authorization workflow and audit CLI demonstration passed on the
+corrected dependencies. Runtime license and CycloneDX 1.7 checks cover 63
+production components.
+Remote Docker/Postgres and macOS validation of this correction remain pending.
+
+[CodeQL alert 85](https://github.com/ActionProxy/actionproxy/security/code-scanning/85)
+also remains open. Source and SARIF review trace only client, principal and
+workspace identifiers into the HMAC session message, not a password, API token
+or stored key hash. The HMAC implementation and scanning rules remain unchanged;
+the finding requires independent triage rather than a cryptographic substitution.
 
 GitHub merge prerequisites include an independent approval and updating the
 required runtime-check contexts to the pinned Node 24.23.0 jobs. No branch
@@ -80,7 +113,8 @@ bounded rate-limit state, shared keyring wiring, and removal of raw JWKS URLs fr
 audit configuration records. Focused regressions passed after those changes.
 Final review also fixed Compose/First Run and Docker smoke to explicitly select
 development/local mock mode; the production image and production guards remain
-unchanged. Actual container execution is still unrun, as reported above.
+unchanged. Local container execution remains unrun; the later initial-candidate
+remote container result is recorded above.
 
 ## Boundary acceptance coverage
 
@@ -169,7 +203,7 @@ are reported rather than treating an unbounded harness run as memory evidence.
 | Actual enterprise issuer/SSO |Unrun; run `check-issuer.ts` with independently pinned JWKS and two protected token files, then verify upstream enrollment/federation/recovery/admin provenance|Identity admin|
 | Existing SDK/MCP package consumers |Installed tarball tests pass; reference uses real HTTP bearer headers; real host login/custody/limits unrun|Client owner|
 | External runners/tools/approval services |Synthetic file runner only; provider channels disabled strict; test every downstream hop before scope expansion|Runner/provider owner|
-| Postgres/container |Unrun: no Docker daemon or configured isolated Postgres; run zero-skip Postgres release suite with an isolated database|Database/operator|
+| Postgres/container |Initial public candidate passed remote Docker smoke and 58 zero-skip Postgres tests; rerun after dependency corrections remains pending; local Docker unavailable|Database/operator|
 | HSM/KMS/FIPS module |No provider selected or tested; verify ML-DSA-65 key formats, custody and actual module validation|Key custodian|
 | Audit external anchoring |Local demonstration only; retain verified public keys/later checkpoints under independent administration|Audit custodian|
 | Backup/artifact update/OTLP |Unknown real topology; preserve trust retirements and verify distribution/transport/custody|Deployment/release owner|

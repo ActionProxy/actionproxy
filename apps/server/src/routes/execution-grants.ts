@@ -9,7 +9,7 @@ import { headerValue } from './route-utils';
 import { parseMcpWrapperSessionId } from '../security/influence-scope';
 
 const consumeExecutionGrantSchema = z.object({
-  input: z.record(z.unknown()),
+  input: z.record(z.string(), z.unknown()),
   policyVersionHash: z.string().optional(),
   toolCallId: z.string().min(1),
   toolName: z.string().min(1),
@@ -18,7 +18,7 @@ const consumeExecutionGrantSchema = z.object({
 const reportExecutionGrantOutcomeSchema = z.object({
   error: z.string().optional(),
   remediation: remediationDescriptorSchema.optional(),
-  result: z.record(z.unknown()).optional(),
+  result: z.record(z.string(), z.unknown()).optional(),
   resultDelivery: z.object({
     byteCount: z.number().int().min(0).max(16 * 1024 * 1024),
     canonicalResultHash: z.string().regex(/^[a-f0-9]{64}$/u),

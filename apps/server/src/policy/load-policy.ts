@@ -30,7 +30,7 @@ const ruleSchema = z.object({
       separationOfDuties: z.boolean().optional(),
     })
     .optional(),
-  conditions: z.record(z.unknown()).optional(),
+  conditions: z.record(z.string(), z.unknown()).optional(),
   externalExecution: z
     .object({
       grantTtlSeconds: z.number().int().min(1).max(86_400).optional(),
@@ -70,7 +70,7 @@ const ruleSchema = z.object({
 const policySchema = z.object({
   version: z.number(),
   default: ruleSchema,
-  tools: z.record(ruleSchema).default({}),
+  tools: z.record(z.string(), ruleSchema).default({}),
 });
 
 export function loadPolicy(policyPath: string): PolicyFile {

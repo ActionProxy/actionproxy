@@ -94,7 +94,7 @@ const hypotheticalContentInfluenceSchema = z.object({
 const policySimulationSchema = z.object({
   action: z
     .object({
-      context: z.record(z.unknown()).optional(),
+      context: z.record(z.string(), z.unknown()).optional(),
       executionMode: z.enum(['external_grant', 'local_mock']).optional(),
       operation: z
         .object({
@@ -118,7 +118,7 @@ const policySimulationSchema = z.object({
         .array(
           z.object({
             id: z.string().optional(),
-            metadata: z.record(z.unknown()).optional(),
+            metadata: z.record(z.string(), z.unknown()).optional(),
             name: z.string().optional(),
             type: z.string().min(1),
             url: z.string().optional(),
@@ -128,7 +128,7 @@ const policySimulationSchema = z.object({
       source: z
         .object({
           id: z.string().optional(),
-          metadata: z.record(z.unknown()).optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
           name: z.string().optional(),
           type: z.string().min(1).optional(),
         })
@@ -137,8 +137,8 @@ const policySimulationSchema = z.object({
     .optional(),
   agentId: z.string().min(1),
   hypotheticalContentInfluence: hypotheticalContentInfluenceSchema.optional(),
-  input: z.record(z.unknown()),
-  metadata: z.record(z.unknown()).optional(),
+  input: z.record(z.string(), z.unknown()),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   policy: z.unknown().optional(),
   policyYaml: z.string().optional(),
   reason: z.string().min(1),

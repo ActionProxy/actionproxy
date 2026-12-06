@@ -48,7 +48,7 @@
     {
       "mode": "100644",
       "path": ".github/workflows/security.yml",
-      "sha256": "ec282124f3357ae1fa65baf5d758853603cb218d86ef2a2e48d971076ef5c2b1"
+      "sha256": "7872be402e3a7d207a85a680a0a648d36ad069e59399d7065f9f7252f10de36a"
     },
     {
       "mode": "100644",
@@ -118,7 +118,7 @@
     {
       "mode": "100644",
       "path": "apps/server/package.json",
-      "sha256": "02cd6e4640bc9d324e867ef6b35a0de869adfc947c50c7161250cfd3b9e5aaa5"
+      "sha256": "de3179b350f6b954ebc488775ef201ca88e2663c322bb88c2107328193aa87c7"
     },
     {
       "mode": "100644",
@@ -378,7 +378,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/policy/load-policy.ts",
-      "sha256": "7951920cf306530962a08b92faa629f599b9d6975633bd0bc97ab8efb3f9f8e4"
+      "sha256": "a7c30233430e8165716839c1df8ffdf19a43cd94bbb5f4a88cec391eaaf1ff09"
     },
     {
       "mode": "100644",
@@ -423,7 +423,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/approvals.ts",
-      "sha256": "c3a2dcdf395dea0018c365f65e2a3073cd2c664016b6b61c56c1528784a4920d"
+      "sha256": "a46f51639373a89c7bd0612eb6aec415d83cc73c8ec00e0b647b0f3c2adf33ec"
     },
     {
       "mode": "100644",
@@ -478,7 +478,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/execution-grants.ts",
-      "sha256": "7abb66e0921daf54ea9790b0ed07ed04afce6dc842de5a336eb4a5ea54167187"
+      "sha256": "620382a0a83a2d7c76f76be3723bd3fe515c10b80481ff4bbfad919d60d02abf"
     },
     {
       "mode": "100644",
@@ -498,7 +498,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/integrations.ts",
-      "sha256": "6ed49b7a9ede101fe780e7690b6962bef207dfe27936e82875a843f14e5faa0f"
+      "sha256": "5b83d076d639d86f3024acccf1cc7acca2dab32709b1c45e542507ecfcbdfd35"
     },
     {
       "mode": "100644",
@@ -528,7 +528,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/mcp.ts",
-      "sha256": "ca1630b803650d91bec4b62ed8962c0dc20ccd6232880b098c0c8f366f9c7bb5"
+      "sha256": "d14b9f13e7abf66a039c887dc19ee4cfe88acbed5f279ba2b19df823aefb0aaf"
     },
     {
       "mode": "100644",
@@ -543,7 +543,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/policy.ts",
-      "sha256": "481b0b70ee4a7b66636c70136940029eedc6d28d7b4f1eb1c9ddddccb038b5a0"
+      "sha256": "32366e20695f23c806b577ec12ec078f19a39af92f9b6df35cb52c67f6dbb0d9"
     },
     {
       "mode": "100644",
@@ -583,12 +583,12 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/tool-calls.test.ts",
-      "sha256": "eadbe399507d8348d75f4bd957077168a31126fe40680934262d1850a8b9f24f"
+      "sha256": "e64fcd4fb78aff2b906a19cfc927d22a7b87a1e9e495c12e2e30552482075e7d"
     },
     {
       "mode": "100644",
       "path": "apps/server/src/routes/tool-calls.ts",
-      "sha256": "d2e21e2e72c7247a36756a274b7eedb11c2251ba694ee020392e37ba24d6b5cf"
+      "sha256": "17385040447780110c9e498181421a1f7e5136380fa939bbc1fe9b5b943d7c02"
     },
     {
       "mode": "100644",
@@ -733,7 +733,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/security/pqc-trust-updates.ts",
-      "sha256": "e5a71f258b76c3c2c7abde75f4fc9d48226917ab9f39328d2416acf5b9b15054"
+      "sha256": "152cd845926da2b7245fc0fdf60ffd01818ff9762fe93e4fd7cce1987cc59604"
     },
     {
       "mode": "100644",
@@ -803,7 +803,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/services/remediation.ts",
-      "sha256": "11f7a597c1e39bf504f538db9ccff0cb34904b0254c811a0d3ac97f7fb9f928a"
+      "sha256": "ed0ae26103a91a8d0f11d2dab71c3063dddcf198c045b54d955cb854b949d931"
     },
     {
       "mode": "100644",
@@ -1288,7 +1288,7 @@
     {
       "mode": "100644",
       "path": "docs/security/PQC_VALIDATION.md",
-      "sha256": "4b79072bfdc4dc3e278abb4a0e9ac2e831f95bdb53a7976c8aa85db2fa0e9cb9"
+      "sha256": "6d2f10b76ae880f2c3ba79c73a147b0b340324c9ed75a887f84ac361e5b43593"
     },
     {
       "mode": "100644",
@@ -1743,12 +1743,12 @@
     {
       "mode": "100644",
       "path": "pnpm-lock.yaml",
-      "sha256": "b295528eefdd9d508122f0523ba3aadc0f240c27ec210c01df91c55138edbeae"
+      "sha256": "fa6d3a1b4392b3bbb7ba5e72ae530c21bb3788f8f2318790b113581bcb91ba8c"
     },
     {
       "mode": "100644",
       "path": "pnpm-workspace.yaml",
-      "sha256": "2e4e202416e9549d00a53823647c6a04fe6d07d17e239825a71545a92fe8f6e2"
+      "sha256": "278014515dd17263d348360a7b91049853aa845cdf826c68f1bb7cb2cac296a7"
     },
     {
       "mode": "100644",
@@ -1893,7 +1893,7 @@
     {
       "mode": "100644",
       "path": "scripts/validate-contract-artifacts.test.mjs",
-      "sha256": "b53572c8b62323a8924e8694084b008072d7fe46739dc392d29f3f4d3eddad25"
+      "sha256": "f52ebf3e33506fded6f3419c66d865795a333f2bffdf45defb36204d2b14314f"
     },
     {
       "mode": "100644",
