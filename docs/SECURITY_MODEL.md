@@ -11,6 +11,13 @@ ActionProxy Community has two explicit deployment postures:
   runners and MCP tools keep custody of downstream business-tool credentials;
   Community does not ship production SaaS connectors.
 
+The checked-in Compose recipe and First Run use explicit `NODE_ENV=development`
+and `ACTIONPROXY_DEPLOYMENT_MODE=local` for the unauthenticated mock demo, with
+host ports published only on `127.0.0.1`. The Docker image itself retains
+`NODE_ENV=production`; nonlocal production startup still requires authentication
+and a valid MAC keyring. Do not adapt the local Compose recipe into a production
+deployment by exposing its port or retaining its development override.
+
 `ACTIONPROXY_LOCAL_EXECUTION=disabled` keeps that boundary explicit: ActionProxy authorizes external runners and does not execute local tools. `ACTIONPROXY_LOCAL_EXECUTION=mock` exists only for local demo flows with built-in mock tools.
 
 The ChatGPT Secure MCP Tunnel demo preserves this local posture. OpenAI's
@@ -125,7 +132,7 @@ audit chain as proof of the provider's mailbox state. The Community export
 contains no ActionProxy-native Google OAuth/token-custody runtime.
 
 The standard `/mcp` endpoint is a protected OAuth resource, not an
-authorization server. It accepts only RS256 JWT access tokens and validates the
+authorization server. It accepts JWT access tokens under the configured legacy, migration, or PQC-required profile and validates the
 configured issuer, exact `/mcp` audience, expiry/not-before, subject,
 `client_id`/`azp`, scopes, and a unique compatible JWKS key on every request.
 ActionProxy publishes protected-resource metadata and relies on an external
@@ -211,7 +218,7 @@ The design baseline is OWASP ASVS for application controls, OWASP API Security T
 
 - Server-derived `AuthContext` for enterprise requests.
 - Service-account API keys with hashed-at-rest key storage.
-- RS256 OIDC JWT verification from configured JWKS material.
+- Issuer-bound RS256/ML-DSA-65 OIDC JWT profiles; strict ML-DSA-65 with independently pinned JWKS.
 - RBAC scopes on tool calls, approvals, audit, policy, integrations, service accounts, and execution grants.
 - Workspace field as a single-tenant/self-hosted authorization boundary.
 - Approval routing with managed approver users/groups, default approvers, separation of duties, and optional multi-approval.
@@ -224,7 +231,7 @@ The design baseline is OWASP ASVS for application controls, OWASP API Security T
 - Canonical MCP ingress for authenticated stdio and standard Streamable HTTP,
   including adapter-derived source/protocol/environment/idempotency and
   tenant/adapter-bound status reads.
-- OAuth protected-resource metadata and strict per-request RS256 bearer
+- OAuth protected-resource metadata and profile-enforced per-request bearer
   validation for `/mcp`; authorization-code/PKCE remains the external
   authorization server's responsibility.
 - Signed MCP transport sessions, exact-origin validation, bounded JSON-RPC
@@ -290,3 +297,21 @@ question is: should this normalized payload and policy context run now? Within
 the fields represented by the current envelope, receipts and one-time grants
 authorize only the hashed action instance. This developer preview is not a
 complete production compliance boundary.
+
+## Post-quantum readiness (6 December 2026)
+
+The enforceable `pqc_required` profile accepts only RFC 9964 ML-DSA-65 tokens
+on the Community API/MCP authority boundary. It disables alternate provider
+approvals, API-key/bootstrap credentials and platform identity extensions. Node
+24.23.0, independently pinned static trust, configured clients, bounded lifetimes
+and a purpose-separated rotating MAC keyring are required. Compatibility defaults
+to `legacy`; migration explicitly accepts either algorithm and is not hybrid.
+
+See [design](security/PQC_DESIGN.md), [inventory](security/PQC_INVENTORY.md),
+[migration](security/PQC_MIGRATION.md), and [validation](security/PQC_VALIDATION.md).
+Receipt/grant/session MACs are symmetric authentication, not independent digital
+signatures. New ML-DSA audit checkpoints are a separate evidence capability;
+external anchors and trustworthy time remain separately assessed. Hybrid TLS
+key establishment does not establish PQ certificate authentication. Real issuer
+provenance, clients, transport hops and custody must be verified before a deployment
+claim; the synthetic reference does not establish them.

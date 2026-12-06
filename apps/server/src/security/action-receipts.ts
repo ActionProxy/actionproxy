@@ -1,25 +1,37 @@
 import type { ActionReceiptRecord } from '../models';
 import { hashJson, hmacSha256Hex, safeEqual, stableStringify } from './crypto';
+import { MacKeyring, type MacKeyringConfig } from './mac-keyring';
 
 export const ACTION_RECEIPT_KEY_ID = 'actionproxy-local-hmac-v1';
 
-export function signReceipt(secret: string, record: Omit<ActionReceiptRecord, 'receiptHash' | 'signature'>): ActionReceiptRecord {
-  const material = receiptMaterial(record);
+export function signReceipt(secret: string | MacKeyringConfig, record: Omit<ActionReceiptRecord, 'receiptHash' | 'signature'>): ActionReceiptRecord {
+  const keyring = typeof secret === 'string' ? undefined : new MacKeyring(secret);
+  const unsigned = keyring ? { ...record, keyId: keyring.activeKeyId, version: 'actionproxy.receipt.v2' as const } : record;
+  if (!keyring && unsigned.version !== 'actionproxy.receipt.v1') throw new Error('Receipt v2 requires a MAC keyring.');
+  const material = receiptMaterial(unsigned);
   const receiptHash = hashJson(material);
-  const signature = hmacSha256Hex(secret, stableStringify({ ...material, receiptHash }));
+  const message = stableStringify({ ...material, receiptHash });
+  const signature = keyring ? keyring.sign('receipt', message) : hmacSha256Hex(secret as string, message);
   return {
-    ...record,
+    ...unsigned,
     receiptHash,
     signature,
   };
 }
 
-export function verifyReceipt(secret: string, record: ActionReceiptRecord): boolean {
+export function verifyReceipt(secret: string | MacKeyringConfig, record: ActionReceiptRecord): boolean {
   const { receiptHash, signature, ...unsigned } = record;
   const material = receiptMaterial(unsigned);
   const expectedHash = hashJson(material);
   if (!safeEqual(receiptHash, expectedHash)) return false;
-  return safeEqual(signature, hmacSha256Hex(secret, stableStringify({ ...material, receiptHash })));
+  const message = stableStringify({ ...material, receiptHash });
+  if (record.signatureAlg !== 'HMAC-SHA256') return false;
+  if (typeof secret !== 'string') {
+    const keyring = new MacKeyring(secret);
+    if (record.version === 'actionproxy.receipt.v2') return keyring.verify('receipt', message, signature, record.keyId);
+    return record.version === 'actionproxy.receipt.v1' && keyring.verifyLegacy('receipt', message, signature);
+  }
+  return record.version === 'actionproxy.receipt.v1' && safeEqual(signature, hmacSha256Hex(secret, message));
 }
 
 function receiptMaterial(record: Omit<ActionReceiptRecord, 'receiptHash' | 'signature'>): Record<string, unknown> {

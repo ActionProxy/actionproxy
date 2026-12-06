@@ -62,7 +62,7 @@ and `500` internal failure.
 
 - `none`: loopback development only; uses an implicit local administrator;
 - `api_key`: `Authorization: Bearer <key>`;
-- `oidc_jwt`: an RS256 bearer JWT validated against configured issuer,
+- `oidc_jwt`: a bearer JWT validated under the configured legacy/migration/PQC-required algorithm profile against the configured issuer,
   audience, key material, time bounds, subject, and scopes.
 
 Handlers enforce scopes such as `tool_call:submit`, `tool_call:read`,
@@ -472,7 +472,7 @@ server. ActionProxy is not the authorization server.
 ### `POST /mcp`
 
 Accepts Streamable HTTP MCP JSON-RPC for initialization, tool listing, tool
-calls, status/resume behavior, and cancellation. Requests require an RS256 OAuth
+calls, status/resume behavior, and cancellation. Requests require a profile-accepted OAuth
 access token with exact `/mcp` audience/resource binding, least-privilege scopes,
 subject, and unambiguous `client_id`/`azp` identity. API keys, implicit local
 identity, wildcard scopes, and wrong-audience tokens are rejected.
@@ -496,3 +496,13 @@ The compatibility target is the existing pre-release core tool-call, approval,
 receipt, audit, approver, and content-exposure data recognized by Community
 migrations. Interfaces outside this documented v0.1 surface have no public
 compatibility guarantee. An unknown Community route returns `404`.
+
+## PQC readiness diagnostics
+
+`GET /v1/security/pqc-readiness` requires `admin:integrations` and `audit:read`.
+It returns profile, observed algorithm/rejection counters, runtime probe, MAC key
+IDs/deadlines and named unresolved dependencies, without secrets or token claims.
+Unmeasured transport, issuer provenance and anchoring remain unknown. See
+[the migration guide](security/PQC_MIGRATION.md) for strict-route availability.
+Receipt version may be `actionproxy.receipt.v2` when the rotating MAC keyring is
+configured; historical v1 records and hashes retain their semantics.

@@ -93,6 +93,11 @@ const requiredPaths = [
   "docs/POLICY_SPEC.md",
   "docs/PRD.md",
   "docs/SECURITY_MODEL.md",
+  "docs/security/PQC_DESIGN.md",
+  "docs/security/PQC_INVENTORY.md",
+  "docs/security/PQC_MAC_KEYS.md",
+  "docs/security/PQC_MIGRATION.md",
+  "docs/security/PQC_VALIDATION.md",
   "docs/THREAT_MODEL.md",
   "docs/TROUBLESHOOTING.md",
   "examples/README.md",
@@ -112,6 +117,12 @@ const requiredPaths = [
   "examples/google-workspace-mcp-demo/package.json",
   "examples/google-workspace-mcp-demo/run-gmail-draft-test.mjs",
   "examples/local-curl-demo/README.md",
+  "examples/pqc-reference/README.md",
+  "examples/pqc-reference/benchmark.ts",
+  "examples/pqc-reference/check-issuer.ts",
+  "examples/pqc-reference/fixture.ts",
+  "examples/pqc-reference/tls.mjs",
+  "examples/pqc-reference/workflow.ts",
   "package.json",
   "packages/mcp-wrapper/LICENSE",
   "packages/mcp-wrapper/package.json",
@@ -138,6 +149,8 @@ const requiredPaths = [
   "scripts/generate-openapi.mjs",
   "scripts/generate-openapi.test.mjs",
   "scripts/public-manifest.mjs",
+  "scripts/pqc-audit.ts",
+  "scripts/pqc-trust.ts",
   "scripts/refresh-public-manifest.mjs",
   "scripts/run-postgres-release-tests.mjs",
   "scripts/run-postgres-release-tests.test.mjs",
@@ -178,6 +191,12 @@ const requiredRootScripts = [
   "openapi:check",
   "openapi:generate",
   "quickstart",
+  "pqc:audit",
+  "pqc:benchmark",
+  "pqc:mac-keygen",
+  "pqc:tls",
+  "pqc:trust",
+  "pqc:workflow",
   "release:versions:check",
   "schemas:check",
   "schemas:generate",
@@ -244,7 +263,7 @@ const reviewedNpmPackageSurfaces = {
       lint: "tsc --noEmit",
     },
     devDependencies: {
-      "@types/node": "^22.7.4",
+      "@types/node": "^24.10.0",
       tsup: "^8.3.0",
       typescript: "^5.6.3",
       vitest: "^4.1.11",
@@ -254,7 +273,7 @@ const reviewedNpmPackageSurfaces = {
       registry: "https://registry.npmjs.org/",
     },
     engines: {
-      node: ">=22 <25",
+      node: ">=24.23.0 <25",
     },
   },
   "packages/mcp-wrapper": {
@@ -281,7 +300,7 @@ const reviewedNpmPackageSurfaces = {
       yaml: "^2.5.1",
     },
     devDependencies: {
-      "@types/node": "^22.7.4",
+      "@types/node": "^24.10.0",
       tsup: "^8.3.0",
       typescript: "^5.6.3",
       vitest: "^4.1.11",
@@ -291,7 +310,7 @@ const reviewedNpmPackageSurfaces = {
       registry: "https://registry.npmjs.org/",
     },
     engines: {
-      node: ">=22 <25",
+      node: ">=24.23.0 <25",
     },
   },
 };
@@ -1535,8 +1554,8 @@ async function verifyPackagesAndCommands() {
       "package.json verify:tracked-checkout must run the reviewed tracked-checkout attestor",
     );
   }
-  if (rootPackage.engines?.node !== ">=22 <25") {
-    failures.push("package.json engines.node must support exactly Node 22–24");
+  if (rootPackage.engines?.node !== ">=24.23.0 <25") {
+    failures.push("package.json engines.node must require Node >=24.23.0 <25");
   }
   if (!/^pnpm@11\.\d+\.\d+$/u.test(rootPackage.packageManager ?? "")) {
     failures.push(
@@ -1560,7 +1579,7 @@ async function verifyPackagesAndCommands() {
   await verifyRootVerificationToolchainLock();
   for (const versionFile of [".node-version", ".nvmrc"]) {
     const version = (await readTextIfPresent(versionFile))?.trim();
-    if (version !== "24") failures.push(`${versionFile} must pin Node 24`);
+    if (version !== "24.23.0") failures.push(`${versionFile} must pin Node 24.23.0`);
   }
 
   const workspaceNames = new Set(
@@ -1615,7 +1634,7 @@ async function verifyPackagesAndCommands() {
       JSON.stringify(candidate.files) !== JSON.stringify(["dist"]) ||
       candidate.publishConfig?.access !== "public" ||
       candidate.publishConfig?.registry !== "https://registry.npmjs.org/" ||
-      candidate.engines?.node !== ">=22 <25" ||
+      candidate.engines?.node !== ">=24.23.0 <25" ||
       candidate.repository?.url !==
         "git+https://github.com/ActionProxy/actionproxy.git" ||
       candidate.repository?.directory !== expected.directory ||
@@ -2176,9 +2195,9 @@ async function verifyDockerAndWorkflow() {
     }
     if (
       !/node-version:\s*\$\{\{ matrix\.node-version \}\}/u.test(workflow) ||
-      !workflow.includes("['22', '24']")
+      !workflow.includes("['24.23.0']")
     ) {
-      failures.push("Public workflow does not test Node 22 and 24");
+      failures.push("Public workflow does not test pinned Node 24.23.0");
     }
     if (!npmPrepareJob) {
       failures.push(
@@ -2205,8 +2224,7 @@ async function verifyDockerAndWorkflow() {
         "corepack pnpm install --frozen-lockfile",
         "corepack pnpm test:consumer-conformance",
         "npm-release-artifacts.mjs prepare npm-release-bundle",
-        "node-version: 22",
-        "node-version: 24",
+        "node-version: 24.23.0",
         "npm-release-artifacts.mjs consume npm-release-bundle",
         "npm-release-artifacts.mjs verify npm-release-bundle",
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
@@ -2237,7 +2255,7 @@ async function verifyDockerAndWorkflow() {
         "timeout-minutes: 20",
         "fetch-depth: 0",
         "persist-credentials: false",
-        "node-version: 24.11.0",
+        "node-version: 24.23.0",
         "corepack pnpm install --frozen-lockfile",
         "corepack pnpm --filter @actionproxy/sdk-js build",
         "corepack pnpm --filter @actionproxy/mcp-wrapper build",
@@ -2276,8 +2294,8 @@ async function verifyDockerAndWorkflow() {
         "id-token: write",
         "fetch-depth: 0",
         "persist-credentials: false",
-        "node-version: 24.11.0",
-        'test "$(npm --version)" = 11.6.1',
+        "node-version: 24.23.0",
+        'test "$(npm --version)" = 11.21.3',
         "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
         "npm-release-artifacts.mjs write npm-release-bundle",
         "inputs.npm_operation == 'publish-latest'",

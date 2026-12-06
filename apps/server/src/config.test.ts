@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { assertSafeStartupConfig, loadConfig, unsafeLocalBindWarning, withConfigDefaults } from './config';
+import { generateMacKeyringConfig } from './security/mac-keyring';
+import { loadPqcAuthConfig } from './security/pqc-auth-config';
 
 const originalCwd = process.cwd();
 const originalEnv = { ...process.env };
@@ -19,6 +22,89 @@ describe('ActionProxy config', () => {
   afterEach(() => {
     process.chdir(originalCwd);
     restoreEnv();
+  });
+
+  it('keeps the actual loopback Compose demos explicit development while production remains fail-closed', () => {
+    const composeFiles = [
+      new URL('../../../docker-compose.yml', import.meta.url),
+      new URL('../../../scripts/public-repo/docker-compose.yml', import.meta.url),
+    ].filter((file) => fs.existsSync(file));
+    expect(composeFiles.length).toBeGreaterThan(0);
+    for (const file of composeFiles) {
+      resetEnvForTest();
+      // The image remains production by default; only the explicit demo recipe overrides it.
+      process.env.NODE_ENV = 'production';
+      const compose = parseYaml(fs.readFileSync(file, 'utf8')) as {
+        services: { actionproxy: { environment: Record<string, string>; ports: string[] } };
+      };
+      const demo = compose.services.actionproxy;
+      expect(demo.ports.every((port) => port.startsWith('127.0.0.1:'))).toBe(true);
+      expect(demo.environment.NODE_ENV).toBe('development');
+      expect(demo.environment.ACTIONPROXY_DEPLOYMENT_MODE).toBe('local');
+      for (const [key, value] of Object.entries(demo.environment)) {
+        if (!String(value).includes('${')) process.env[key] = String(value);
+      }
+      const config = withConfigDefaults(loadConfig());
+      expect(config.auth.mode).toBe('none');
+      expect(config.localExecution?.mode).toBe('mock');
+      expect(config.macKeys).toBeUndefined();
+      expect(() => assertSafeStartupConfig(config)).not.toThrow();
+      process.env.NODE_ENV = 'production';
+      expect(() => assertSafeStartupConfig(config)).toThrow('require ACTIONPROXY_MAC_KEYS');
+    }
+  });
+
+  it('rejects absent, development-default, and invalid MAC material at nonlocal production startup', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.ACTIONPROXY_AUTH_MODE = 'api_key';
+    process.env.ACTIONPROXY_DEPLOYMENT_MODE = 'self_hosted';
+    const config = withConfigDefaults(loadConfig());
+    expect(() => assertSafeStartupConfig(config)).toThrow('require ACTIONPROXY_MAC_KEYS');
+    const valid = generateMacKeyringConfig('production-test');
+    expect(() => assertSafeStartupConfig({ ...config, macKeys: valid })).not.toThrow();
+    expect(() => assertSafeStartupConfig({ ...config, deployment: { mode: 'local' }, host: '0.0.0.0' })).toThrow('require ACTIONPROXY_MAC_KEYS');
+    expect(() => assertSafeStartupConfig({ ...config, deployment: { mode: 'local' }, host: '127.0.0.1' })).toThrow('require ACTIONPROXY_MAC_KEYS');
+    expect(() => assertSafeStartupConfig({ ...config, deployment: { mode: 'local' }, host: '127.0.0.1', auth: { ...config.auth, mode: 'none' } })).not.toThrow();
+    for (const keyBase64url of [
+      'local-dev-execution-grant-secret',
+      Buffer.from('local-dev-execution-grant-secret!').toString('base64url'),
+      Buffer.alloc(32).toString('base64url'),
+      Buffer.alloc(31, 3).toString('base64url'),
+    ]) {
+      expect(() => assertSafeStartupConfig({ ...config, macKeys: { activeKeyId: 'invalid', keys: [{ id: 'invalid', keyBase64url }] } })).toThrow();
+    }
+  });
+
+  it('requires explicit MAC migration to finish before the PQC-required profile', () => {
+    const config = withConfigDefaults(loadConfig());
+    const macKeys = {
+      ...generateMacKeyringConfig('strict-test'),
+      legacy: { receipt: { secret: 'old-operator-controlled-secret', verifyUntil: '2030-01-01T00:00:00.000Z' } },
+    };
+    const auth = { ...config.auth, mode: 'oidc_jwt' as const, pqc: loadPqcAuthConfig({ ACTIONPROXY_AUTH_PROFILE: 'pqc_required' }) };
+    expect(() => assertSafeStartupConfig({ ...config, auth, macKeys })).toThrow('drain and remove legacy MAC');
+    expect(() => assertSafeStartupConfig({ ...config, auth: { ...auth, pqc: loadPqcAuthConfig({ ACTIONPROXY_AUTH_PROFILE: 'migration', ACTIONPROXY_OIDC_ALLOWED_ALGORITHMS: 'RS256,ML-DSA-65' }) }, macKeys })).not.toThrow();
+  });
+
+  it('uses a single keyring for all gateway MAC consumers and rejects conflicting definitions', () => {
+    const config = loadConfig();
+    const macKeys = generateMacKeyringConfig('one-keyring');
+    const resolved = withConfigDefaults({ ...config, macKeys: undefined, executionGrants: { secret: 'compatibility-only', ttlSeconds: 60, macKeys } });
+    expect(resolved.macKeys).toBe(resolved.executionGrants.macKeys);
+    expect(resolved.macKeys?.activeKeyId).toBe('one-keyring');
+    expect(() => withConfigDefaults({ ...resolved, macKeys: generateMacKeyringConfig('conflict') })).toThrow('one consistent MAC keyring');
+  });
+
+  it('imports generated private keyring files and refuses ambiguous or public files', () => {
+    const filename = path.join(tempDir, 'mac-keys.json');
+    fs.writeFileSync(filename, JSON.stringify(generateMacKeyringConfig('file-key')), { mode: 0o600 });
+    process.env.ACTIONPROXY_MAC_KEYS_PATH = filename;
+    expect(loadConfig().macKeys?.activeKeyId).toBe('file-key');
+    process.env.ACTIONPROXY_MAC_KEYS_JSON = '{}';
+    expect(() => loadConfig()).toThrow('exactly one MAC keyring source');
+    delete process.env.ACTIONPROXY_MAC_KEYS_JSON;
+    fs.chmodSync(filename, 0o644);
+    expect(() => loadConfig()).toThrow('private regular file');
   });
 
   it('reads new ACTIONPROXY environment variables', () => {

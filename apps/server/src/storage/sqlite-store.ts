@@ -1,3 +1,4 @@
+import { receiptVersionFromSignature } from '../security/mac-keyring';
 import path from 'node:path';
 import type {
   ApiKeyRecord,
@@ -2306,7 +2307,7 @@ function actionReceiptFromRow(row: SqliteRow): ActionReceiptRecord {
     source: parseJsonObject(row.source_json) as ActionReceiptRecord['source'],
     toolCallId: stringValue(row.tool_call_id),
     toolName: stringValue(row.tool_name),
-    version: 'actionproxy.receipt.v1',
+    version: receiptVersionFromSignature(stringValue(row.signature)),
     workspaceId: stringValue(row.workspace_id),
   };
 }

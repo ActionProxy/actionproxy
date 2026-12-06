@@ -24,10 +24,10 @@ const approveSchema = z
     inputDecision: z
       .discriminatedUnion('mode', [
         z.object({ mode: z.literal('original') }).strict(),
-        z.object({ mode: z.literal('edited'), input: z.record(z.unknown()) }).strict(),
+        z.object({ mode: z.literal('edited'), input: z.record(z.string(), z.unknown()) }).strict(),
       ])
       .optional(),
-    editedInput: z.record(z.unknown()).nullable().optional(),
+    editedInput: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .superRefine((input, context) => {
     if (!approvalInputRepresentationsConflict(input)) return;

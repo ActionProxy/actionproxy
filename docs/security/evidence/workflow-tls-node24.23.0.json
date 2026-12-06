@@ -1,0 +1,31 @@
+{
+  "version": "actionproxy.pqc-workflow-result.v1",
+  "runtime": "24.23.0",
+  "openssl": "3.5.9",
+  "synthetic": true,
+  "oidc": "passed",
+  "mcp": "passed",
+  "rsaSubmissionAndApproval": "rejected",
+  "editedDispatch": "rejected",
+  "concurrentDispatchWinners": 1,
+  "executions": 1,
+  "checkpoint": {
+    "valid": true,
+    "recordCount": 26,
+    "checkpointDigest": "b547ff3f04b21fdc1936ece3ed1068b5ef9d5cbff437d863f75c7b276eee5d0eb0db046a1108496d2ff21be209b40d6c",
+    "signerAuthenticity": "verified",
+    "externalAnchoring": "matched",
+    "predecessorContinuity": "genesis",
+    "trustworthyTime": "unverified",
+    "historicalInnerHashes": "preserved-not-revalidated"
+  },
+  "realIssuer": "unrun",
+  "transport": {
+    "actualGroups": [
+      "X25519MLKEM768"
+    ],
+    "certificateAuthentication": "classical ECDSA",
+    "certificateValidation": true
+  },
+  "readiness": "incomplete"
+}

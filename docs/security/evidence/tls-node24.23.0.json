@@ -1,0 +1,44 @@
+{
+  "version": "actionproxy.pqc-tls-evidence.v1",
+  "measuredAt": "2026-12-06T17:35:45.302Z",
+  "node": "24.23.0",
+  "openssl": "3.5.9",
+  "platform": "darwin",
+  "architecture": "arm64",
+  "configuredGroup": "X25519MLKEM768",
+  "negotiated": {
+    "protocol": "TLSv1.3",
+    "group": {
+      "type": "TLSGroup",
+      "name": "X25519MLKEM768"
+    },
+    "certificateAuthorized": true,
+    "cipher": "TLS_AES_256_GCM_SHA384"
+  },
+  "classicalOnlyPeer": {
+    "result": "rejected",
+    "code": "EPROTO"
+  },
+  "untrustedCertificate": {
+    "result": "rejected",
+    "code": "DEPTH_ZERO_SELF_SIGNED_CERT"
+  },
+  "wrongHostname": {
+    "result": "rejected",
+    "code": "ERR_TLS_CERT_ALTNAME_INVALID"
+  },
+  "bounds": {
+    "headerBytes": 32768,
+    "bodyBytes": 1048576,
+    "testedBearerHeaderBytes": 8199,
+    "oversizedHeaderStatus": 431,
+    "oversizedBodyStatus": 413
+  },
+  "forwardedIdentityHeaders": "stripped; gateway must not trust forwarded transport claims",
+  "certificateAuthentication": {
+    "algorithm": "ec",
+    "assurance": "classical ECDSA; local trust anchor explicitly supplied, NOT PQ peer authentication"
+  },
+  "backendTransport": "plaintext same-host loopback; isolate the gateway from other networks and untrusted local principals",
+  "deploymentReadiness": "incomplete: this proves reference TLS key establishment only; issuer/production clients/PQ peer authentication remain external gates"
+}

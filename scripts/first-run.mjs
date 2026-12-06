@@ -669,7 +669,7 @@ function integrationFiles(
           dependencies: {
             "@actionproxy/sdk-js": `file:${packageSource.archive}`,
           },
-          engines: { node: ">=22 <25" },
+          engines: { node: ">=24.23.0 <25" },
           name: "actionproxy-sdk-starter",
           private: true,
           scripts: { proof: "node src/governed-operation.mjs" },
@@ -702,7 +702,7 @@ function integrationFiles(
           dependencies: {
             "@actionproxy/mcp-wrapper": `file:${packageSource.archive}`,
           },
-          engines: { node: ">=22 <25" },
+          engines: { node: ">=24.23.0 <25" },
           name: "actionproxy-mcp-starter",
           private: true,
           scripts: {
@@ -728,7 +728,7 @@ function integrationFiles(
     },
     {
       content: jsonFile({
-        engines: { node: ">=22 <25" },
+        engines: { node: ">=24.23.0 <25" },
         name: "actionproxy-http-starter",
         private: true,
         scripts: { proof: "node proof.mjs" },
@@ -2528,7 +2528,7 @@ async function collectDoctor(runtime, { includeChatgpt }) {
   const checks = [];
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   checks.push(
-    nodeMajor >= 22 && nodeMajor <= 24
+    nodeMajor === 24 && Number(process.versions.node.split(".")[1]) >= 23
       ? { id: "node", state: "pass" }
       : { id: "node", remediationCode: "unsupported_node", state: "fail" },
   );
@@ -2667,7 +2667,7 @@ async function collectDoctor(runtime, { includeChatgpt }) {
     ok,
     operatingSystem: runtime.platform,
     schemaVersion: DOCTOR_SCHEMA_VERSION,
-    supportedNodeRange: "22-24",
+    supportedNodeRange: "24.23.x-24.x",
     tunnelClientVersion: extractSemanticVersion(tunnelClientVersion),
   };
 }
@@ -2964,13 +2964,13 @@ async function resetCommand(runtime) {
 async function ensureNode(runtime, retry) {
   const major = Number(process.versions.node.split(".")[0]);
   runtime.stdout.write(
-    `${major >= 22 && major <= 24 ? "✓" : "!"} Node ${process.versions.node}${major === 24 ? "" : " (Node 24 recommended)"}\n`,
+    `${major === 24 && Number(process.versions.node.split(".")[1]) >= 23 ? "✓" : "!"} Node ${process.versions.node}${major === 24 ? "" : " (Node 24 recommended)"}\n`,
   );
-  if (major < 22 || major > 24) {
+  if (major !== 24 || Number(process.versions.node.split(".")[1]) < 23) {
     throw operationalError(
       "NODE_UNSUPPORTED",
       `Node ${process.versions.node} is unsupported.`,
-      "Use Node 22-24; Node 24 is recommended.",
+      "Use Node 24.23.0 or a later patched Node 24 release.",
       retry,
     );
   }
@@ -6250,7 +6250,7 @@ function printDoctor(stdout, report, includeChatgpt, links) {
   stdout.write(
     `ActionProxy First Run doctor (${report.operatingSystem}/${report.architecture})\n`,
   );
-  stdout.write("  Supported Node versions: 22-24 (Node 24 recommended)\n");
+  stdout.write("  Supported Node versions: 24.23.0 or later Node 24\n");
   const retry = `./actionproxy doctor${includeChatgpt ? " --chatgpt" : ""}`;
   for (const check of report.checks) {
     const icon =
@@ -6329,7 +6329,7 @@ function doctorRemedy(code, links) {
       },
       unsupported_node: {
         cause: "The active Node version is unsupported.",
-        fix: "Use Node 22, 23, or 24; Node 24 is recommended.",
+        fix: "Use Node 24.23.0 or a later patched Node 24 release.",
       },
       unsupported_os: {
         cause: "This operating system is outside the supported v0.1 Mac path.",

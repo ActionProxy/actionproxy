@@ -3016,7 +3016,7 @@ test("doctor is read-only and emits an allowlisted JSON report", async () => {
     const report = JSON.parse(fixture.output);
     assert.equal(report.schemaVersion, "actionproxy.first-run-doctor.v1");
     assert.equal(report.ok, true);
-    assert.equal(report.supportedNodeRange, "22-24");
+    assert.equal(report.supportedNodeRange, "24.23.x-24.x");
     assert.equal(report.dockerVersion, "28.1.1");
     assert.equal(report.composeVersion, "2.35.1");
     assert.equal(report.tunnelClientVersion, "v1.2.3");

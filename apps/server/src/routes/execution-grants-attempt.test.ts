@@ -13,6 +13,7 @@ import { hashJson } from '../security/crypto';
 import { deriveInfluenceScopeId } from '../security/influence-scope';
 import { signReceipt } from '../security/action-receipts';
 import { ExecutionGrantService } from '../security/execution-grants';
+import { generateMacKeyringConfig, type MacKeyringConfig } from '../security/mac-keyring';
 import type { AuditListFilters, AuditListLimit, AuditStore } from '../storage/audit-store';
 import { MemoryStore } from '../storage/memory-store';
 import { registerExecutionGrantRoutes } from './execution-grants';
@@ -28,6 +29,48 @@ describe('execution grant attempt HTTP compatibility', () => {
     vi.useRealTimers();
     await app?.close();
     app = undefined;
+  });
+
+  it('rotates MAC keys while preserving receipt binding and exactly one atomic dispatch', async () => {
+    const oldKeys = generateMacKeyringConfig('old');
+    const fixture = await makeFixture(undefined, undefined, { macKeys: oldKeys, approval: true });
+    app = fixture.app;
+    expect(fixture.receipt.version).toBe('actionproxy.receipt.v2');
+    expect(fixture.grant.signature).toMatch(/^apxmac2\.old\./u);
+    const next = generateMacKeyringConfig('next');
+    fixture.grantConfig.macKeys = {
+      ...next,
+      keys: [...next.keys, { ...oldKeys.keys[0]!, verifyUntil: new Date(Date.now() + 60_000).toISOString() }],
+    };
+    const responses = await Promise.all(Array.from({ length: 8 }, () => fixture.consume()));
+    expect(responses.filter((response) => response.statusCode === 200)).toHaveLength(1);
+    expect(responses.filter((response) => response.statusCode === 409)).toHaveLength(7);
+    expect((await fixture.store.getExecutionAttempt(fixture.attempt.id))?.state).toBe('dispatched');
+    const outcome = { result: { ok: true }, status: 'succeeded' as const };
+    const recorded = await fixture.outcome(outcome);
+    expect(recorded.statusCode).toBe(200);
+    expect(recorded.json().receipt).toMatchObject({ version: 'actionproxy.receipt.v2', outcome: { status: 'succeeded' } });
+    expect((await fixture.outcome(outcome)).statusCode).toBe(200);
+    expect((await fixture.outcome({ result: { ok: false }, status: 'succeeded' })).statusCode).toBe(409);
+    expect((await fixture.store.getExecutionAttempt(fixture.attempt.id))?.state).toBe('succeeded');
+    fixture.grantConfig.macKeys = next;
+    expect((await fixture.outcome(outcome)).statusCode).toBe(403);
+    expect((await fixture.store.getActionReceipt(fixture.receipt.id))?.outcome?.result).toEqual({ ok: true });
+  });
+
+  it('rejects a retired grant key before atomic dispatch and does not revive an expired grant during rotation', async () => {
+    const oldKeys = generateMacKeyringConfig('old');
+    const fixture = await makeFixture(undefined, undefined, { macKeys: oldKeys });
+    app = fixture.app;
+    const dispatch = vi.spyOn(fixture.store, 'consumeExecutionGrantAndDispatchAttemptAtomically');
+    fixture.grantConfig.macKeys = generateMacKeyringConfig('next');
+    expect((await fixture.consume()).statusCode).toBe(403);
+    expect(dispatch).not.toHaveBeenCalled();
+    fixture.grantConfig.macKeys = oldKeys;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 301_000);
+    expect((await fixture.consume()).statusCode).toBe(409);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('atomically dispatches one external runner and keeps the consume response compatible', async () => {
@@ -1270,6 +1313,7 @@ async function makeFixture(
     executionAuthorizations?: ExecutionAuthorizationAuthority | null;
     installGrantDispatchCoordinator?: boolean;
     mcpClientId?: string;
+    macKeys?: MacKeyringConfig;
     preparedAction?: boolean;
   } = {},
 ) {
@@ -1366,7 +1410,7 @@ async function makeFixture(
     };
     await store.createApproval(approval);
   }
-  const receipt = signReceipt(secret, receiptFor(toolCall, now, approval));
+  const receipt = signReceipt(options.macKeys ?? secret, receiptFor(toolCall, now, approval));
   await store.createActionReceipt(receipt);
   const attempt = buildExecutionAttempt({
     approval,
@@ -1379,8 +1423,9 @@ async function makeFixture(
   });
   expect((await store.reserveExecutionAttemptAtomically(attempt, approval?.authorization)).outcome).toBe('reserved');
   const nativeAuthority = createNativeExecutionAuthorizationAuthority();
+  const grantConfig = { secret, ttlSeconds: 300, macKeys: options.macKeys };
   const service = new ExecutionGrantService(
-    { secret, ttlSeconds: 300 },
+    grantConfig,
     store,
     audit,
     undefined,
@@ -1408,6 +1453,7 @@ async function makeFixture(
     attempt,
     audit,
     grant,
+    grantConfig,
     nativeAuthority,
     receipt,
     service,

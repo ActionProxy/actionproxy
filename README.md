@@ -43,7 +43,7 @@ From a fresh source download, start with one command:
 ./actionproxy
 ```
 
-The guided path is supported on macOS and requires Node.js 22–24 and
+The guided path is supported on macOS and requires Node.js 24.23.0 or later Node 24 and
 Docker Desktop. Node.js 24 is recommended. It checks prerequisites before
 changing anything, builds the Community container, lets Docker assign a free
 loopback port, verifies the exact mock-tool inventory, and opens **Quickstart**.
@@ -249,7 +249,7 @@ Use the Node/Corepack workflow when changing ActionProxy itself:
 In the public checkout, coding agents and automated contributors should first
 read the repository-wide [AGENTS.md](AGENTS.md).
 
-If you already use `nvm`, run `nvm use` first. Otherwise select Node 22–24 with
+If you already use `nvm`, run `nvm use` first. Otherwise select Node 24.23.0 or later Node 24 with
 your existing Node installation or version manager; Node 24 is recommended.
 
 ```bash
@@ -431,10 +431,16 @@ a delivery failure never removes the pending approval. See
 
 ## Security posture
 
-Implemented controls include hashed API keys, RS256 OIDC verification,
+Implemented controls include hashed API keys, issuer-bound RS256/ML-DSA-65 OIDC profiles,
 route-level scopes, server-derived actors, approval groups, separation of
 duties, exact execution grants, response redaction, CORS/body/rate controls,
 and hash-chained audit verification.
+
+Post-quantum token authentication is available through the explicit
+[`pqc_required` profile](docs/security/PQC_MIGRATION.md). It requires the pinned
+runtime and independently provisioned trust, and disables incompatible authority
+paths. [Reference validation](docs/security/PQC_VALIDATION.md) distinguishes token
+verification, hybrid TLS key establishment and actual deployment readiness.
 
 Important developer-preview limitations:
 
@@ -463,7 +469,7 @@ corepack pnpm test:e2e:community
 corepack pnpm docker:smoke:community
 ```
 
-The release process also validates Node 22/24, Postgres without skips, the
+The release process also validates pinned Node 24.23.0, Postgres without skips, the
 generated Community tree, dependency advisories, runtime licenses, a CycloneDX
 SBOM, secret scanning, workflow references, and Docker restart behavior.
 

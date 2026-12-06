@@ -221,10 +221,13 @@ test('Community runtime images are non-root, production-only, and tunnel-complet
     assert.match(dockerfile, /examples\/chatgpt-tunnel\/actionproxy\.mcp\.yaml/u);
     assert.match(dockerfile, /examples\/mcp-demo\/server\.mjs/u);
     assert.match(dockerfile, /\nUSER node\n/u);
+    assert.match(dockerfile, /\nENV NODE_ENV=production\n/u);
     assert.doesNotMatch(dockerfile, /COPY --from=build \/app\/node_modules/u);
   }
 
   const smoke = readFileSync('scripts/smoke-community-docker.mjs', 'utf8');
   assert.match(smoke, /packages\/mcp-wrapper\/dist\/index\.js/u);
   assert.match(smoke, /'dangerous\.delete_customer', 'docs\.search', 'gmail\.send_email'/u);
+  assert.match(smoke, /'NODE_ENV=development'/u);
+  assert.match(smoke, /'ACTIONPROXY_DEPLOYMENT_MODE=local'/u);
 });

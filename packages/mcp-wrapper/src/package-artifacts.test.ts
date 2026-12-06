@@ -344,7 +344,7 @@ function assertCanonicalPackageManifests(): void {
     expect(workspace.private).toBeUndefined();
     expect(workspace.version).toBe(expectedVersion);
     expect(workspace.files).toEqual(['dist']);
-    expect(workspace.engines).toEqual({ node: '>=22 <25' });
+    expect(workspace.engines).toEqual({ node: '>=24.23.0 <25' });
     expect(workspace.repository).toEqual({
       type: 'git',
       url: 'git+https://github.com/ActionProxy/actionproxy.git',
@@ -398,7 +398,7 @@ function assertInstalledManifest(
   expect(manifest.version).toBe(expectedVersion);
   expect(manifest.private).toBeUndefined();
   expect(manifest.files).toEqual(['dist']);
-  expect(manifest.engines).toEqual({ node: '>=22 <25' });
+  expect(manifest.engines).toEqual({ node: '>=24.23.0 <25' });
   expect(manifest.publishConfig).toEqual({
     access: 'public',
     registry: 'https://registry.npmjs.org/',

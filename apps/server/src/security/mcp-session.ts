@@ -1,7 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalJsonStringify, hashCanonicalJson } from '../contracts/action-request';
+import { MacKeyring, type MacKeyringConfig } from './mac-keyring';
 
 export const MCP_SESSION_VERSION = 'actionproxy.mcp-session.v2' as const;
+export const MCP_SESSION_KEYRING_VERSION = 'actionproxy.mcp-session.v3' as const;
 
 export type McpJsonRpcId = number | string;
 
@@ -10,12 +12,13 @@ export interface McpSessionBinding {
   catalogRevision: string;
   expiresAt: number;
   issuedAt: number;
+  keyId?: string;
   principalId: string;
   protocolVersion: string;
   resource: string;
   sessionId: string;
   tenantId: string;
-  version: typeof MCP_SESSION_VERSION;
+  version: typeof MCP_SESSION_VERSION | typeof MCP_SESSION_KEYRING_VERSION;
 }
 
 export interface McpSessionExpectedBinding {
@@ -55,13 +58,14 @@ export interface McpSessionAuthorityOptions {
 export class McpSessionAuthority {
   private readonly now: () => number;
   private readonly randomId: () => string;
+  private readonly keyring?: MacKeyring;
 
   constructor(
-    private readonly secret: string,
+    private readonly secret: string | MacKeyringConfig,
     private readonly ttlMs: number,
     options: McpSessionAuthorityOptions = {},
   ) {
-    if (Buffer.byteLength(secret, 'utf8') < 32) {
+    if (typeof secret === 'string' && Buffer.byteLength(secret, 'utf8') < 32) {
       throw new Error('MCP session secret must contain at least 32 UTF-8 bytes.');
     }
     if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
@@ -69,6 +73,7 @@ export class McpSessionAuthority {
     }
     this.now = options.now ?? Date.now;
     this.randomId = options.randomId ?? (() => randomBytes(18).toString('base64url'));
+    this.keyring = typeof secret === 'string' ? undefined : new MacKeyring(secret, this.now);
   }
 
   issue(input: Omit<McpSessionExpectedBinding, 'protocolVersion'> & { protocolVersion: string }): {
@@ -86,19 +91,30 @@ export class McpSessionAuthority {
       resource: requiredString(input.resource, 'resource'),
       sessionId: requiredString(this.randomId(), 'sessionId'),
       tenantId: requiredString(input.tenantId, 'tenantId'),
-      version: MCP_SESSION_VERSION,
+      version: this.keyring ? MCP_SESSION_KEYRING_VERSION : MCP_SESSION_VERSION,
+      ...(this.keyring ? { keyId: this.keyring.activeKeyId } : {}),
     };
     const payload = Buffer.from(canonicalJsonStringify(session), 'utf8').toString('base64url');
     return { session, token: `${payload}.${this.sign(payload)}` };
   }
 
   verify(token: string, expected: McpSessionExpectedBinding): McpSessionBinding {
-    const [payload, signature, extra] = token.split('.');
-    if (!payload || !signature || extra !== undefined || !safeSignatureEqual(signature, this.sign(payload))) {
+    if (token.length > 16_384) throw new McpSessionError('mcp_session_invalid', 'MCP session is too large.');
+    const separator = token.indexOf('.');
+    const payload = token.slice(0, separator);
+    const signature = token.slice(separator + 1);
+    if (separator < 1 || !signature) {
       throw new McpSessionError('mcp_session_invalid', 'MCP session is invalid.');
     }
-
     const session = parseSession(payload);
+    const valid = this.keyring
+      ? session.version === MCP_SESSION_KEYRING_VERSION
+        ? this.keyring.verify('mcp_session', payload, signature, session.keyId)
+        : this.keyring.verifyLegacy('mcp_session', payload, signature, 'base64url')
+      : session.version === MCP_SESSION_VERSION && safeSignatureEqual(signature, this.sign(payload));
+    if (!valid || session.issuedAt > this.now() || session.expiresAt - session.issuedAt > this.ttlMs) {
+      throw new McpSessionError('mcp_session_invalid', 'MCP session is invalid.');
+    }
     if (session.expiresAt <= this.now()) {
       throw new McpSessionError('mcp_session_expired', 'MCP session has expired.');
     }
@@ -130,7 +146,7 @@ export class McpSessionAuthority {
   }
 
   private sign(payload: string): string {
-    return createHmac('sha256', this.secret).update(payload, 'utf8').digest('base64url');
+    return this.keyring ? this.keyring.sign('mcp_session', payload) : createHmac('sha256', this.secret as string).update(payload, 'utf8').digest('base64url');
   }
 }
 
@@ -145,7 +161,9 @@ function parseSession(payload: string): McpSessionBinding {
 
   const session = parsed as Partial<McpSessionBinding>;
   if (
-    session.version !== MCP_SESSION_VERSION ||
+    ![MCP_SESSION_VERSION, MCP_SESSION_KEYRING_VERSION].includes(session.version as typeof MCP_SESSION_VERSION) ||
+    (session.version === MCP_SESSION_KEYRING_VERSION && (typeof session.keyId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(session.keyId))) ||
+    (session.version === MCP_SESSION_VERSION && session.keyId !== undefined) ||
     typeof session.adapterId !== 'string' ||
     typeof session.catalogRevision !== 'string' ||
     typeof session.principalId !== 'string' ||
@@ -160,6 +178,10 @@ function parseSession(payload: string): McpSessionBinding {
     session.expiresAt <= session.issuedAt
   ) {
     throw new McpSessionError('mcp_session_invalid', 'MCP session is invalid.');
+  }
+  if (!/^[A-Za-z0-9_-]+$/u.test(payload) || Buffer.from(payload, 'base64url').toString('base64url') !== payload ||
+      Buffer.from(canonicalJsonStringify(session)).toString('base64url') !== payload) {
+    throw new McpSessionError('mcp_session_invalid', 'MCP session encoding is invalid.');
   }
   return session as McpSessionBinding;
 }

@@ -283,7 +283,7 @@ describe("npm release artifacts", () => {
       bin: { "actionproxy-mcp": "dist/index.js" },
       scripts: { build: "tsup", test: "vitest run" },
       dependencies: { yaml: "^2.5.1" },
-      engines: { node: ">=22 <25" },
+      engines: { node: ">=24.23.0 <25" },
       files: ["dist"],
       license: "Apache-2.0",
       repository: {

@@ -82,6 +82,7 @@ import type { ListToolCallsFilters } from '../storage/store';
 import { hashJson } from '../security/crypto';
 import { actionEnvelopeForInput, normalizeActionEnvelope, reviewHashFor } from '../security/action-envelope';
 import { ACTION_RECEIPT_KEY_ID, signReceipt } from '../security/action-receipts';
+import type { MacKeyringConfig } from '../security/mac-keyring';
 import { redactToolCallResult } from '../security/redaction';
 import { hasAnyGroup, principalMatchesActor } from '../security/scopes';
 import type {
@@ -148,6 +149,7 @@ export interface ActionProxyServiceDeps {
   policyDetector?: PolicyDetectorService;
   policyProvider?: DeterministicPolicyProvider;
   receiptSigningSecret?: string;
+  receiptMacKeys?: MacKeyringConfig;
   telemetry?: TelemetryRecorder;
   workspaceId?: string;
 }
@@ -3243,7 +3245,7 @@ export class ActionProxyService {
       version: 'actionproxy.receipt.v1' as const,
       workspaceId: input.toolCall.workspaceId ?? input.auth?.workspaceId ?? this.deps.workspaceId ?? 'default',
     };
-    return signReceipt(this.deps.receiptSigningSecret ?? 'local-dev-execution-grant-secret', unsigned);
+    return signReceipt(this.deps.receiptMacKeys ?? this.deps.receiptSigningSecret ?? 'local-dev-execution-grant-secret', unsigned);
   }
 
   private async recordActionReceiptCreated(

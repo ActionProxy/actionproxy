@@ -295,6 +295,30 @@ describe('tool call routes', () => {
     expect(malformedRemediation.json().details.fieldErrors.reason).toBeDefined();
   });
 
+  it('preserves JSON record validation and flattened field errors', async () => {
+    const server = await makeApp();
+    const proposal = { agentId: 'demo-agent', input: {}, reason: 'Validate JSON records', toolName: 'docs.search' };
+    for (const [field, value] of [['input', []], ['input', null], ['input', 'not-an-object'], ['metadata', []]] as const) {
+      const response = await server.inject({
+        method: 'POST',
+        payload: { ...proposal, [field]: value },
+        url: '/v1/tool-calls',
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        error: 'invalid_request',
+        details: { formErrors: [], fieldErrors: { [field]: [expect.any(String)] } },
+      });
+    }
+    const rejectedCalls = await server.inject({ method: 'GET', url: '/v1/tool-calls' });
+    expect(rejectedCalls.json().toolCalls).toEqual([]);
+
+    const input = { query: 'refund', nested: { values: [1, null, true] }, 'key.with.dots': { value: 'unchanged' } };
+    const accepted = await server.inject({ method: 'POST', url: '/v1/tool-calls', payload: { ...proposal, input } });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json().toolCall.input).toEqual(input);
+  });
+
   it('rejects top-level attempts to supply trusted canonical fields', async () => {
     const server = await makeApp();
     const response = await server.inject({

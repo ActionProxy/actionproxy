@@ -4,7 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22 <25"
+    "node": ">=24.23.0 <25"
   },
   "type": "module",
   "scripts": {

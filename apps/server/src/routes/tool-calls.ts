@@ -19,13 +19,13 @@ import { isModelVisibleResultWithheld, WITHHELD_MODEL_RESULT_MESSAGE } from '../
 
 const submitToolCallSchema = z.object({
   toolName: z.string().min(1),
-  input: z.record(z.unknown()),
+  input: z.record(z.string(), z.unknown()),
   requestedBy: z.string().min(1).default('authenticated-principal'),
   agentId: z.string().min(1),
   reason: z.string().min(1),
   action: z
     .object({
-      context: z.record(z.unknown()).optional(),
+      context: z.record(z.string(), z.unknown()).optional(),
       executionMode: z.enum(['external_grant', 'local_mock']).optional(),
       operation: z
         .object({
@@ -49,7 +49,7 @@ const submitToolCallSchema = z.object({
         .array(
           z.object({
             id: z.string().optional(),
-            metadata: z.record(z.unknown()).optional(),
+            metadata: z.record(z.string(), z.unknown()).optional(),
             name: z.string().optional(),
             type: z.string().min(1),
             url: z.string().optional(),
@@ -59,14 +59,14 @@ const submitToolCallSchema = z.object({
       source: z
         .object({
           id: z.string().optional(),
-          metadata: z.record(z.unknown()).optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
           name: z.string().optional(),
           type: z.string().min(1).optional(),
         })
         .optional(),
     })
     .optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 }).strict();
 
 const listToolCallsQuerySchema = z.object({
@@ -80,8 +80,8 @@ const listToolCallsQuerySchema = z.object({
 
 const submitRemediationSchema = z.object({
   agentId: z.string().min(1).optional(),
-  input: z.record(z.unknown()).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  input: z.record(z.string(), z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   reason: z.string().min(1).optional(),
   requestedBy: z.string().min(1).optional(),
 });

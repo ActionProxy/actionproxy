@@ -6,7 +6,7 @@ const remediationStatusSchema = z.enum(['available', 'unavailable']);
 
 const remediationActionSchema = z
   .object({
-    context: z.record(z.unknown()).optional(),
+    context: z.record(z.string(), z.unknown()).optional(),
     executionMode: z.enum(['external_grant', 'local_mock']).optional(),
     operation: z
       .object({
@@ -30,7 +30,7 @@ const remediationActionSchema = z
       .array(
         z.object({
           id: z.string().optional(),
-          metadata: z.record(z.unknown()).optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
           name: z.string().optional(),
           type: z.string().min(1),
           url: z.string().optional(),
@@ -40,7 +40,7 @@ const remediationActionSchema = z
     source: z
       .object({
         id: z.string().optional(),
-        metadata: z.record(z.unknown()).optional(),
+        metadata: z.record(z.string(), z.unknown()).optional(),
         name: z.string().optional(),
         type: z.string().min(1).optional(),
       })
@@ -51,10 +51,10 @@ const remediationActionSchema = z
 export const remediationDescriptorSchema = z
   .object({
     action: remediationActionSchema,
-    evidence: z.record(z.unknown()).optional(),
-    input: z.record(z.unknown()).optional(),
+    evidence: z.record(z.string(), z.unknown()).optional(),
+    input: z.record(z.string(), z.unknown()).optional(),
     kind: remediationKindSchema,
-    metadata: z.record(z.unknown()).optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
     reason: z.string().min(1),
     status: remediationStatusSchema,
     toolName: z.string().min(1).optional(),

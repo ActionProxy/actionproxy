@@ -153,7 +153,7 @@ const jsonRpcRequestSchema = z.object({
 }).strict();
 
 const initializeParamsSchema = z.object({
-  capabilities: z.record(z.unknown()),
+  capabilities: z.record(z.string(), z.unknown()),
   clientInfo: z.object({
     name: z.string().min(1).max(256),
     title: z.string().min(1).max(256).optional(),
@@ -165,8 +165,8 @@ const initializeParamsSchema = z.object({
 const listToolsParamsSchema = z.object({ cursor: z.string().max(1024).optional() }).strict();
 
 const callToolParamsSchema = z.object({
-  _meta: z.record(z.unknown()).optional(),
-  arguments: z.record(z.unknown()).optional(),
+  _meta: z.record(z.string(), z.unknown()).optional(),
+  arguments: z.record(z.string(), z.unknown()).optional(),
   name: z.string().min(1).max(256),
 }).strict();
 
@@ -694,6 +694,7 @@ function createSessionAuthority(config: ResolvedAppConfig): McpSessionAuthority 
     // avoids making registration itself conditional and creates no live token.
     return new McpSessionAuthority('disabled-mcp-session-secret-32-bytes', 1);
   }
+  if (config.macKeys) return new McpSessionAuthority(config.macKeys, transport.sessionTtlMs);
   if (!transport.sessionSecret) throw new Error('MCP session secret is required.');
   return new McpSessionAuthority(transport.sessionSecret, transport.sessionTtlMs);
 }

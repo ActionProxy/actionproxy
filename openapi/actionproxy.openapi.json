@@ -3835,6 +3835,53 @@
         ]
       }
     },
+    "/v1/security/pqc-readiness": {
+      "get": {
+        "operationId": "getV1SecurityPqcReadiness",
+        "summary": "Inspect secret-free PQC capability and unresolved deployment dependencies",
+        "tags": [
+          "Operator console"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonObject"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The principal lacks the required scope or resource access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/service-accounts": {
       "post": {
         "operationId": "postV1ServiceAccounts",

@@ -397,7 +397,7 @@ export interface ActionReceiptRecord {
   source: ActionEnvelope['source'];
   toolCallId: string;
   toolName: string;
-  version: 'actionproxy.receipt.v1';
+  version: 'actionproxy.receipt.v1' | 'actionproxy.receipt.v2';
   workspaceId: string;
 }
 
@@ -461,6 +461,7 @@ export type PolicyRuleApproval = 'deny' | 'never' | 'required';
 export interface AuditEvent {
   id: string;
   type:
+    | 'security.authentication_policy.loaded'
     | 'action.envelope_created'
     | 'tool_call.submitted'
     | 'tool_call.authorized'
