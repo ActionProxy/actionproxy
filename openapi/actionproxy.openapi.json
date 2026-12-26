@@ -3313,6 +3313,15 @@
                   "$ref": "#/components/schemas/PolicyFile"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Strong validator for the active policy.",
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              }
             }
           },
           "401": {
@@ -3389,8 +3398,30 @@
                 }
               }
             }
+          },
+          "412": {
+            "description": "Policy changed since it was loaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
+        "parameters": [
+          {
+            "description": "Use the ETag from GET /v1/policy to reject stale edits, or * for an existing policy.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -5135,6 +5166,10 @@
       "AuditVerification": {
         "additionalProperties": false,
         "properties": {
+          "partial": {
+            "description": "Older events exist outside this verification window.",
+            "type": "boolean"
+          },
           "checked": {
             "minimum": 0,
             "type": "integer"

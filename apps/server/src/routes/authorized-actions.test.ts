@@ -9,6 +9,29 @@ const future = '2999-06-21T10:00:00.000Z';
 const past = '2000-06-21T10:00:00.000Z';
 
 describe('authorized action routes', () => {
+  it('finds waiting work behind completed history and pages past same-time nonmatches', async () => {
+    const store = new MemoryStore();
+    const app = Fastify({ logger: false });
+    await registerAuthorizedActionRoutes(app, store);
+    await createAuthorizedFixture(store, 'waiting');
+    await createAuthorizedFixture(store, 'failed');
+    await createAuthorizedFixture(store, 'completed');
+    for (let i = 0; i < 1000; i++) {
+      await store.createExecutionGrant(executionGrant({
+        consumedAt: now,
+        createdAt: '2026-06-21T10:00:10.000Z',
+        id: `grant_done_${i}`,
+        toolCallId: 'toolcall_completed',
+        receiptId: 'receipt_completed',
+      }));
+    }
+    const waiting = await app.inject({ method: 'GET', url: '/v1/authorized-actions?limit=1' });
+    expect(waiting.json().authorizedActions).toMatchObject([{ grant: { id: 'grant_waiting' } }]);
+    const failed = await app.inject({ method: 'GET', url: '/v1/authorized-actions?status=failed&limit=100' });
+    expect(failed.json().authorizedActions).toMatchObject([{ grant: { id: 'grant_failed' } }]);
+    await app.close();
+  });
+
   it('lists authorized actions by status, filters workspaces, and sanitizes grant and receipt internals', async () => {
     const store = new MemoryStore();
     const app = Fastify({ logger: false });

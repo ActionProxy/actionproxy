@@ -195,12 +195,13 @@ For a machine-readable final boundary report in a Git checkout, run:
 node scripts/verify-public-export.mjs . --checkout --strict --json
 ```
 
-For a clean source archive without `.git`, use:
+For a clean source archive without `.git`, check the archive before installing dependencies.
 
 ```bash
-node scripts/verify-public-export.mjs . --strict --json
+node scripts/verify-public-export.mjs . --strict --json --bootstrap
 ```
 
+Bootstrap defers the TypeScript import check. Use a Git checkout for full verification.
 Manifest and Git attestation commands are not applicable to an edited archive.
 Do not initialize a repository or stage files merely to make those checks pass;
 report that limitation instead.

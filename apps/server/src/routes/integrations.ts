@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isMcpProfileId } from '../security/integration-config';
 import {
   IntegrationConfigService,
   type IntegrationStatusResponse,
@@ -34,7 +35,7 @@ export interface IntegrationRouteOptions {
   telegramFetch?: TelegramFetch;
 }
 
-const profileIdSchema = z.string().min(1).max(80).regex(/^[A-Za-z0-9._-]+$/);
+const profileIdSchema = z.string().refine(isMcpProfileId, 'Invalid MCP profile ID.');
 const toolIntegrationIdSchema = z.enum(toolIntegrationIds);
 
 const slackUpdateSchema = z.object({

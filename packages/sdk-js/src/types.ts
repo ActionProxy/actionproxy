@@ -340,6 +340,8 @@ export interface SubmitToolCallResponse<TInput extends JsonObject = JsonObject> 
     id: string;
     status: ApprovalStatus;
   };
+  /** Submission snapshot retained by gatedTool after polling leaves pending approval. */
+  submittedApproval?: { id: string; status: ApprovalStatus };
   toolCall: ToolCallRecord<TInput>;
 }
 
@@ -503,6 +505,7 @@ export type ActionProxyFetch = (
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    signal?: AbortSignal;
   },
 ) => Promise<ActionProxyFetchResponse>;
 
@@ -514,6 +517,7 @@ export interface ActionProxyClientOptions {
 
 export interface WaitForToolCallOptions {
   intervalMs?: number;
+  /** Total wait budget including in-flight status reads. Expiry does not cancel the proposal. */
   timeoutMs?: number;
   until?: ToolCallStatus[];
 }

@@ -75,6 +75,30 @@ function approverUser(id: string, principalId?: string): ApproverUserRecord {
 }
 
 describeIfSqlite('SqliteStore', () => {
+  it('rolls back the action and idempotency key if approval publication fails', async () => {
+    const databasePath = dbPath();
+    const store = new SqliteStore(databasePath);
+    const candidate = toolCall({ id: 'rollback_candidate' });
+    const pending = approval({ toolCallId: candidate.id });
+    const idempotency = {
+      createdAt: candidate.createdAt, key: 'retry', requestHash: 'request', route: 'POST /v1/tool-calls',
+      toolCallId: candidate.id, workspaceId: 'default',
+    };
+    await store.createApproval(approval());
+    await expect(store.createToolCall(candidate, pending)).rejects.toThrow();
+    await expect(store.createToolCallIdempotentlyAtomically({
+      approval: pending, idempotency, toolCall: candidate,
+    })).rejects.toThrow();
+    const restarted = new SqliteStore(databasePath);
+    await expect(restarted.getToolCall(candidate.id)).resolves.toBeUndefined();
+    await expect(restarted.getIdempotencyRecord('default', idempotency.route, idempotency.key)).resolves.toBeUndefined();
+    await expect(restarted.getApproval(pending.id)).resolves.toMatchObject({ toolCallId: 'toolcall_default' });
+    await expect(restarted.createToolCallIdempotentlyAtomically({
+      approval: { ...pending, id: 'fresh' }, idempotency, toolCall: candidate,
+    })).resolves.toMatchObject({ outcome: 'created' });
+    await expect(store.getApprovalByToolCallId(candidate.id)).resolves.toMatchObject({ id: 'fresh' });
+  });
+
   it('persists authenticated approver principal mappings across restart', async () => {
     const databasePath = dbPath();
     const first = new SqliteStore(databasePath);
@@ -125,6 +149,17 @@ describeIfSqlite('SqliteStore', () => {
     const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
     expect(rejected?.reason).toBeInstanceOf(ApproverPrincipalConflictError);
     await expect(stores[0]!.listApproverUsers('workspace-a')).resolves.toHaveLength(1);
+  });
+
+  it('pages audit reads beyond the CLI buffer without losing filtered rows or ties', async () => {
+    const store = new SqliteStore(dbPath());
+    const data = { details: 'x'.repeat(512 * 1024) };
+    const ids = Array.from({ length: 22 }, (_, index) => `audit_${String(index).padStart(2, '0')}`);
+    for (const id of ids) await store.append(auditEvent({ id, data, workspaceId: 'demo' }));
+    await store.append(auditEvent({ id: 'audit_extra', workspaceId: 'other' }));
+    const events = await store.list('all', { workspaceId: 'demo' });
+    expect(events.map((event) => event.id)).toEqual(ids.reverse());
+    expect(events.at(-1)?.data).toEqual(data);
   });
 
   it('persists tool calls, approvals, and audit events across store instances', async () => {
@@ -277,6 +312,16 @@ describeIfSqlite('SqliteStore', () => {
     ]);
     await expect(store.listExecutionGrants({ workspaceId: 'default' })).resolves.toMatchObject([
       { id: 'grant_new' },
+      { id: 'grant_old' },
+    ]);
+    const availableAt = '2026-06-18T10:02:00.000Z';
+    await store.consumeExecutionGrantAtomically('grant_new', availableAt);
+    await store.createExecutionGrant(executionGrant({ id: 'grant_expired', expiresAt: availableAt }));
+    await store.createExecutionGrant(executionGrant({ id: 'grant_same_time' }));
+    const filters = { workspaceId: 'default', availableAt, limit: 1 };
+    const first = await store.listExecutionGrants(filters);
+    expect(first).toMatchObject([{ id: 'grant_same_time' }]);
+    await expect(store.listExecutionGrants({ ...filters, before: first[0] })).resolves.toMatchObject([
       { id: 'grant_old' },
     ]);
   });

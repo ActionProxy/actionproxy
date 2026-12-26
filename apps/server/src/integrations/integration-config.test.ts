@@ -199,6 +199,33 @@ describe('IntegrationConfigService', () => {
     ).toThrow('Authenticated deployments');
   });
 
+  it('accepts dotted names but rejects invalid profile paths before storing any configuration', () => {
+    const config = baseConfig();
+    const service = new IntegrationConfigService(config);
+    const profile = {
+      actionproxy: { baseUrl: 'http://127.0.0.1:8787' },
+      server: { command: 'node', name: 'demo' },
+    };
+    for (const id of ['', '.', '..', 'a/b', 'a\\b', 'x'.repeat(81)]) {
+      expect(() => service.saveMcpProfile({ ...profile, id })).toThrow('Invalid MCP profile ID');
+    }
+    expect(fs.existsSync(path.join(config.dataDir, 'integrations.local.json'))).toBe(false);
+    const saved = service.saveMcpProfile({ ...profile, id: 'demo.v1' });
+    expect(saved.yamlPath).toBe(path.join(config.dataDir, 'mcp', 'demo.v1', 'actionproxy.mcp.yaml'));
+    const linked = path.join(config.dataDir, 'mcp', 'linked');
+    fs.symlinkSync(config.dataDir, linked, 'dir');
+    expect(() => service.saveMcpProfile({ ...profile, id: 'linked' })).toThrow();
+    expect(service.getMcpProfile('linked')).toBeUndefined();
+    expect(fs.existsSync(path.join(config.dataDir, 'actionproxy.mcp.yaml'))).toBe(false);
+  });
+
+  it('strips only trailing slashes from callback bases', () => {
+    const service = createService();
+    const base = 'https://example.test' + '/'.repeat(4096) + 'gateway';
+    expect(service.updateSlack({ publicBaseUrl: base + '///' }).callbackUrl)
+      .toBe(base + '/v1/slack/interactions');
+  });
+
   it('saves MCP profiles, generates YAML, and records policy coverage', () => {
     const service = createService();
     const profile: McpWrapperProfile = {

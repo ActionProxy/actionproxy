@@ -327,17 +327,23 @@ instance.
 
 ### `GET /v1/audit`
 
-Lists redacted audit events. Filters include workspace-scoped identifiers,
-event type, time range, cursor, and bounded limit.
+Lists visible, redacted events. Supported query parameters are `toolCallId`,
+`from`, `to`, `limit` (1–5000, default 100) and `format` (`json` or `siem`).
+Unsupported parameters such as `type` and `cursor` return HTTP 400 on all three audit routes.
 
 ### `GET /v1/audit/export`
 
-Streams an operator export of audit evidence for the authenticated workspace.
+Returns a JSON or SIEM NDJSON export using the list filters except `limit`.
+SQLite reads in batches. The server still assembles the response in memory.
+Use bounded time ranges for large histories.
 
 ### `GET /v1/audit/verify`
 
-Recomputes the append-only hash chain and returns verification status plus the
-first detected break. The chain is not externally anchored.
+Checks the newest `limit` events (default and maximum 10,000) against the
+preceding event when one exists. Returns verification status and detected
+errors for that window. The response sets `partial` to true if older events exist.
+A successful check does not attest to older history
+or establish an independent external anchor.
 
 Stored audit payloads may contain full sensitive inputs/results even when the
 API representation is redacted.
@@ -346,7 +352,8 @@ API representation is redacted.
 
 ### `GET /v1/policy`
 
-Returns the current parsed policy file.
+Returns the current parsed policy file and a strong `ETag` header.
+Retain the quoted validator to protect a subsequent policy replacement.
 
 ### `GET /v1/policy/summary`
 
@@ -366,6 +373,12 @@ the same strict canonical HTTP context and returns decision trace evidence.
 
 Validates and writes the local YAML policy, records an audit event, and updates
 policy for later submissions. Existing records are not rewritten.
+Send the optional `If-Match` header with the validator from `GET /v1/policy`.
+A mismatch returns HTTP 412 with `error: policy_changed` and leaves the policy
+unchanged. Reload the full policy and review the edit again. The wildcard
+`*` accepts any existing revision. Omitting the header preserves unconditional
+replacement. Revision checking applies within the active policy manager and
+does not coordinate separate processes editing the YAML file.
 
 ### Policy detector
 

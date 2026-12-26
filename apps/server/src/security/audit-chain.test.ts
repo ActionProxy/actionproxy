@@ -35,6 +35,21 @@ describe('ChainedAuditStore', () => {
     await expect(second.list('all')).resolves.toEqual([event]);
   });
 
+  it('verifies the boundary of a bounded tail against its actual predecessor', async () => {
+    const inner = new TimestampOrderedAuditStore();
+    const auditStore = new ChainedAuditStore(inner);
+    for (const index of [1, 2, 3]) await auditStore.append(auditEvent(index));
+    await expect(verifyAuditStore(auditStore, 2)).resolves.toMatchObject({ checked: 2, partial: true, valid: true });
+    await expect(verifyAuditStore(auditStore, 3)).resolves.toMatchObject({ checked: 3, partial: false, valid: true });
+    const [predecessor] = await inner.list('all', { to: auditEvent(1).timestamp });
+    predecessor!.eventHash = 'different';
+    await expect(verifyAuditStore(auditStore, 2)).resolves.toMatchObject({
+      checked: 2,
+      errors: [{ eventId: 'audit-race-2', index: 0, reason: 'previous_event_hash_mismatch' }],
+      valid: false,
+    });
+  });
+
   it('keeps one durable chain when later appends carry equal or backdated occurrence times', async () => {
     const inner = new TimestampOrderedAuditStore();
     const auditStore = new ChainedAuditStore(inner);

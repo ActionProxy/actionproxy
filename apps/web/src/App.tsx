@@ -42,11 +42,17 @@ function AdminApp() {
   >(null);
   const hasLoadedSnapshot = useRef(false);
   const refreshFailed = useRef(false);
+  const latestRefresh = useRef(0);
+  const refreshing = useRef(false);
 
   const refresh = useCallback(async (showLoading = true) => {
+    if (!showLoading && refreshing.current) return;
+    refreshing.current = true;
+    const requestId = ++latestRefresh.current;
     if (showLoading) setLoading(true);
     try {
       const nextData = await fetchDashboardData();
+      if (requestId !== latestRefresh.current) return;
       setData(nextData);
       setError(null);
       setAuthPromptVisible(false);
@@ -55,13 +61,21 @@ function AdminApp() {
       hasLoadedSnapshot.current = true;
       refreshFailed.current = false;
     } catch (caught) {
+      if (requestId !== latestRefresh.current) return;
       const message = caught instanceof Error ? caught.message : String(caught);
       setError(message);
-      setAuthPromptVisible(isAuthErrorMessage(message));
+      setAuthPromptVisible(
+        caught instanceof Error && "status" in caught
+          ? caught.status === 401
+          : isAuthErrorMessage(message),
+      );
       setSnapshotState(hasLoadedSnapshot.current ? "stale" : "unavailable");
       refreshFailed.current = true;
     } finally {
-      if (showLoading) setLoading(false);
+      if (requestId === latestRefresh.current) {
+        refreshing.current = false;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -84,6 +98,7 @@ function AdminApp() {
     window.addEventListener("focus", refreshAfterReturn);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
+      latestRefresh.current++;
       window.clearInterval(interval);
       window.removeEventListener("focus", refreshAfterReturn);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
@@ -175,7 +190,7 @@ function AccessTokenPrompt({
 }
 
 function isAuthErrorMessage(message: string): boolean {
-  return /bearer authentication|required|invalid api key|authentication is required|unauthorized/i.test(
+  return /bearer authentication|invalid api key|authentication is required|unauthorized/i.test(
     message,
   );
 }

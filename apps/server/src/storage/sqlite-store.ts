@@ -51,6 +51,7 @@ import type {
   ContentExposureRecord,
   ListContentExposuresInput,
   ListContentExposuresResult,
+  ListExecutionGrantsFilters,
   ListToolCallsFilters,
   Store,
 } from './store';
@@ -65,7 +66,7 @@ import {
 import { validContentInfluenceBindingHash } from '../contracts/content-influence';
 import { hashJson } from '../security/crypto';
 import type { PolicyVersionRecord, PolicyVersionStore } from './migrate';
-import { runSqlite, runSqliteMigrations, sqlJsonLiteral, sqlLiteral } from './migrate';
+import { readSqliteAuditRows, runSqlite, runSqliteMigrations, sqlJsonLiteral, sqlLiteral } from './migrate';
 import {
   ApproverPrincipalConflictError,
   isSqliteApproverPrincipalUniqueViolation,
@@ -100,8 +101,15 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
     runSqliteMigrations(this.databasePath);
   }
 
-  async createToolCall(record: ToolCallRecord): Promise<ToolCallRecord> {
-    await this.writeToolCall(record);
+  async createToolCall(record: ToolCallRecord, approval?: ApprovalRecord): Promise<ToolCallRecord> {
+    if (approval) {
+      this.exec(`BEGIN IMMEDIATE;
+        ${toolCallInsertSql(record, { conflict: 'none' })}
+        ${this.approvalInsertSql(approval)}
+        COMMIT;`);
+    } else {
+      await this.writeToolCall(record);
+    }
     return record;
   }
 
@@ -125,6 +133,9 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
         conflict: 'none',
         condition: '(SELECT created FROM actionproxy_idempotency_result LIMIT 1) = 1',
       })}
+      ${input.approval
+        ? this.approvalInsertSql(input.approval, '(SELECT created FROM actionproxy_idempotency_result LIMIT 1) = 1')
+        : ''}
       COMMIT;
       SELECT created FROM actionproxy_idempotency_result LIMIT 1;
     `)[0];
@@ -747,10 +758,16 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
     return row ? executionGrantFromRow(row) : undefined;
   }
 
-  async listExecutionGrants(filters: { limit?: number; workspaceId?: string } = {}): Promise<ExecutionGrantRecord[]> {
-    const where = filters.workspaceId ? `WHERE workspace_id = ${sqlLiteral(filters.workspaceId)}` : '';
+  async listExecutionGrants(filters: ListExecutionGrantsFilters = {}): Promise<ExecutionGrantRecord[]> {
+    const { before, availableAt, workspaceId } = filters;
+    const conditions = [
+      workspaceId ? `workspace_id = ${sqlLiteral(workspaceId)}` : undefined,
+      availableAt ? `consumed_at IS NULL AND expires_at > ${sqlLiteral(availableAt)}` : undefined,
+      before ? `(created_at, id) < (${sqlLiteral(before.createdAt)}, ${sqlLiteral(before.id)})` : undefined,
+    ].filter(Boolean);
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const limit = Math.max(1, Math.min(filters.limit ?? 100, 1000));
-    const rows = this.query(`SELECT * FROM execution_grants ${where} ORDER BY created_at DESC LIMIT ${limit};`);
+    const rows = this.query(`SELECT * FROM execution_grants ${where} ORDER BY created_at DESC, id DESC LIMIT ${limit};`);
     return rows.map(executionGrantFromRow);
   }
 
@@ -1082,8 +1099,10 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
     const toolCall = await this.getToolCall(input.toolCall.id);
     const receipt = await this.getActionReceiptByToolCallId(input.toolCall.id);
     const attempt = await this.getExecutionAttemptByToolCallId(workspaceId, input.toolCall.id);
-    const grant = (await this.listExecutionGrants({ limit: 1000, workspaceId }))
-      .find((candidate) => candidate.toolCallId === input.toolCall.id);
+    const grantRow = this.query(`SELECT * FROM execution_grants
+      WHERE workspace_id = ${sqlLiteral(workspaceId)} AND tool_call_id = ${sqlLiteral(input.toolCall.id)}
+      ORDER BY created_at DESC, id DESC LIMIT 1;`)[0];
+    const grant = grantRow ? executionGrantFromRow(grantRow) : undefined;
     if (Number(marker?.created ?? 0) === 1 && approval && toolCall && receipt && attempt && grant) {
       return { approval, attempt, grant, outcome: 'created', receipt, toolCall };
     }
@@ -1456,18 +1475,7 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
   }
 
   async list(limit: AuditListLimit = 100, filters: AuditListFilters = {}): Promise<AuditEvent[]> {
-    const safeLimit = limit === 'all' ? undefined : Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
-    const conditions = [
-      filters.from ? `timestamp >= ${sqlLiteral(filters.from)}` : undefined,
-      filters.to ? `timestamp <= ${sqlLiteral(filters.to)}` : undefined,
-      filters.toolCallId ? `tool_call_id = ${sqlLiteral(filters.toolCallId)}` : undefined,
-      filters.workspaceId ? `workspace_id = ${sqlLiteral(filters.workspaceId)}` : undefined,
-    ].filter(Boolean);
-    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limitClause = safeLimit === undefined ? '' : `LIMIT ${safeLimit}`;
-    return this.query(`SELECT * FROM audit_events ${whereClause} ORDER BY timestamp DESC ${limitClause};`).map(
-      auditEventFromRow,
-    );
+    return readSqliteAuditRows(this.databasePath, limit, filters).map(auditEventFromRow);
   }
 
   async recordPolicyVersion(record: PolicyVersionRecord): Promise<void> {
@@ -1487,15 +1495,19 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
   }
 
   private async writeApproval(record: ApprovalRecord): Promise<void> {
-    this.exec(`
-      INSERT OR REPLACE INTO approvals (
+    this.exec(this.approvalInsertSql(record, undefined, true));
+  }
+
+  private approvalInsertSql(record: ApprovalRecord, condition?: string, replace = false): string {
+    return `
+      INSERT ${replace ? 'OR REPLACE' : ''} INTO approvals (
         id, workspace_id, tool_call_id, status, requested_by, requested_by_auth_json,
         authorization_json, authorization_consumed_at, authorization_consumed_reason, approved_by,
         cancelled_at, cancelled_by, cancellation_reason, expired_at, finalized_at,
         rejected_by, note, rejection_reason, original_input_json, original_input_hash, original_envelope_hash,
         edited_input_json, approved_input_hash, approved_envelope_hash, review_hash, approver_users_json,
         approver_groups_json, required_approvals, separation_of_duties, decisions_json, created_at, updated_at
-      ) VALUES (
+      ) SELECT
         ${sqlLiteral(record.id)},
         ${sqlLiteral(record.workspaceId ?? 'default')},
         ${sqlLiteral(record.toolCallId)},
@@ -1528,8 +1540,8 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
         ${record.decisions === undefined ? 'NULL' : sqlJsonLiteral(record.decisions)},
         ${sqlLiteral(record.createdAt)},
         ${sqlLiteral(record.updatedAt)}
-      );
-    `);
+      ${condition ? `WHERE ${condition}` : ''};
+    `;
   }
 
   private async writeApprovalDelivery(record: ApprovalDeliveryRecord): Promise<void> {

@@ -1,3 +1,38 @@
+.first-tool-next {
+  margin-top: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid #b4dace;
+  border-radius: 12px;
+  background: #eef8f4;
+}
+.first-tool-next p {
+  margin-block: 0.5rem 1rem;
+}
+.first-tool-steps {
+  padding-left: 1.4rem;
+  max-width: 900px;
+}
+.first-tool-steps > li {
+  padding-left: 0.5rem;
+  margin-block: 1.75rem;
+}
+.first-tool-steps pre {
+  padding: 1rem;
+  overflow-x: auto;
+  background: #f5f7fa;
+  border: 1px solid #dce3eb;
+  border-radius: 8px;
+}
+.first-tool-links {
+  display: flex;
+  gap: 1.2rem;
+  flex-wrap: wrap;
+  margin-block: 0.75rem;
+}
+.quickstart-real-tool-link {
+  margin-block: 0 1rem;
+}
+
 :root {
   --ink: #111827;
   --muted: #5f6d7d;

@@ -35,40 +35,52 @@ export async function registerAuthorizedActionRoutes(
   app.get('/v1/authorized-actions', async (request) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
     const query = authorizedActionsQuerySchema.parse(request.query);
-    const grants = await store.listExecutionGrants({
-      limit: query.limit,
-      workspaceId: auth.scopes.includes('*') ? undefined : auth.workspaceId,
-    });
+    const rows: Array<ReturnType<typeof toAuthorizedActionSummary>> = [];
+    const availableAt = query.status === 'waiting' ? new Date().toISOString() : undefined;
+    let before: Pick<ExecutionGrantRecord, 'createdAt' | 'id'> | undefined;
+    while (rows.length < query.limit) {
+      // Receipts and actions determine the final status. Continue seeking until
+      // the requested number of matching grants is visible or history ends.
+      const pageSize = Math.min(100, query.limit - rows.length);
+      const grants = await store.listExecutionGrants({
+        availableAt,
+        before,
+        limit: pageSize,
+        workspaceId: auth.scopes.includes('*') ? undefined : auth.workspaceId,
+      });
 
-    const rows = await Promise.all(
-      grants.map(async (grant) => {
-        if (!visibleForWorkspace(grant.workspaceId, auth)) return undefined;
-        const toolCall = await store.getToolCall(grant.toolCallId);
-        if (!toolCall || !visibleForWorkspace(toolCall.workspaceId, auth)) return undefined;
-        const [approval, receipt] = await Promise.all([
-          store.getApprovalByToolCallId(grant.toolCallId),
-          grant.receiptId ? store.getActionReceipt(grant.receiptId) : store.getActionReceiptByToolCallId(grant.toolCallId),
-        ]);
-        const status = authorizedActionStatus(grant, receipt, toolCall);
-        if (query.status !== 'all' && status !== query.status) return undefined;
-        const extensionFields = await options.projectAuthorizedAction?.({
-          approval,
-          auth,
-          grant,
-          receipt,
-          status,
-          toolCall,
-        });
-        return {
-          ...extensionFields,
-          ...toAuthorizedActionSummary({ approval, grant, receipt, status, toolCall }),
-        };
-      }),
-    );
+      const page = await Promise.all(
+        grants.map(async (grant) => {
+          if (!visibleForWorkspace(grant.workspaceId, auth)) return undefined;
+          const toolCall = await store.getToolCall(grant.toolCallId);
+          if (!toolCall || !visibleForWorkspace(toolCall.workspaceId, auth)) return undefined;
+          const [approval, receipt] = await Promise.all([
+            store.getApprovalByToolCallId(grant.toolCallId),
+            grant.receiptId ? store.getActionReceipt(grant.receiptId) : store.getActionReceiptByToolCallId(grant.toolCallId),
+          ]);
+          const status = authorizedActionStatus(grant, receipt, toolCall);
+          if (query.status !== 'all' && status !== query.status) return undefined;
+          const extensionFields = await options.projectAuthorizedAction?.({
+            approval,
+            auth,
+            grant,
+            receipt,
+            status,
+            toolCall,
+          });
+          return {
+            ...extensionFields,
+            ...toAuthorizedActionSummary({ approval, grant, receipt, status, toolCall }),
+          };
+        }),
+      );
+      for (const row of page) if (row) rows.push(row);
+      const last = grants.at(-1);
+      if (!last || grants.length < pageSize) break;
+      before = { createdAt: last.createdAt, id: last.id };
+    }
 
-    return {
-      authorizedActions: rows.filter((row): row is NonNullable<typeof row> => Boolean(row)),
-    };
+    return { authorizedActions: rows };
   });
 }
 

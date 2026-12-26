@@ -4,6 +4,7 @@ import { stableStringify, sha256Hex } from './crypto';
 
 export interface AuditVerificationResult {
   checked: number;
+  partial: boolean;
   firstEventHash?: string;
   lastEventHash?: string;
   valid: boolean;
@@ -60,16 +61,23 @@ function nextAuditTimestamp(candidate: string, previous: string | undefined): st
 }
 
 export async function verifyAuditStore(auditStore: AuditStore, limit = 10_000): Promise<AuditVerificationResult> {
-  const events = (await auditStore.list(limit)).slice().reverse();
-  return verifyAuditEvents(events);
+  const count = Math.max(1, Math.trunc(limit));
+  const newest = await auditStore.list(count + 1);
+  // A bounded tail starts after an existing event. Check the boundary against
+  // that stored predecessor, without treating it as part of the verified tail.
+  return verifyWindow(newest.slice(0, count).reverse(), newest[count]);
 }
 
 export function verifyAuditEvents(events: AuditEvent[]): AuditVerificationResult {
+  return verifyWindow(events);
+}
+
+function verifyWindow(events: AuditEvent[], predecessor?: AuditEvent): AuditVerificationResult {
   const errors: AuditVerificationResult['errors'] = [];
-  let previousEventHash: string | undefined;
+  let previousEventHash = predecessor?.eventHash;
 
   events.forEach((event, index) => {
-    if (event.previousEventHash !== previousEventHash) {
+    if ((index === 0 && predecessor && !previousEventHash) || event.previousEventHash !== previousEventHash) {
       errors.push({
         eventId: event.id,
         index,
@@ -91,6 +99,7 @@ export function verifyAuditEvents(events: AuditEvent[]): AuditVerificationResult
 
   return {
     checked: events.length,
+    partial: predecessor !== undefined,
     errors,
     firstEventHash: events[0]?.eventHash,
     lastEventHash: events[events.length - 1]?.eventHash,

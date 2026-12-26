@@ -1,162 +1,104 @@
-# Framework Integration Examples
+# Review a framework tool call
 
-These examples use ActionProxy as an authorization proxy, not as a connector runtime.
+Put the approval check in the function that would perform the action.
+Keep credentials in that function's trusted process. Remove any direct
+registration of the same downstream tool that would let an agent bypass it.
 
-The shared pattern is:
+For a runnable example, try the [simulated mailer](../external-runner/README.md).
+The TypeScript below shows how to adapt that pattern to your own application.
+It uses no framework dependency and sends no email.
 
-```text
-framework tool call
-  -> ActionProxy POST /v1/tool-calls with metadata.actionproxyExecution = "external"
-  -> approval if policy requires it
-  -> one-time execution grant
-  -> external runner consumes the grant
-  -> existing MCP server, internal API, or connector performs the real work
-```
+## Start the gateway and console
 
-Start ActionProxy in proxy-first mode:
+After [installing dependencies](../../CONTRIBUTING.md#development-setup),
+stop other local demos. Start the gateway with local execution disabled.
 
 ```bash
 corepack pnpm dev:proxy
 ```
 
-Use local mock execution only for the curl and guided browser demos.
+In a second terminal, start the console.
 
-## Shared Proxy Runner
+```bash
+corepack pnpm dev:web
+```
 
-`proxy-runner.ts` contains the reusable grant-consuming flow:
+## Wrap the callback
+
+In your TypeScript project, [install the SDK](../../docs/ADOPTING.md#javascript-consumer-path)
+and copy [proxy-runner.ts](proxy-runner.ts) beside your tool module.
+Use the source build to test the [current SDK recovery behavior](../../packages/sdk-js/README.md#recovery-in-this-source-checkout).
+
+The helper calls `runExternalAction`. The SDK submits the proposal, waits
+for authorization and consumes the grant before passing the reviewed input
+to your callback. It reports the outcome to the gateway. The helper returns
+only the action ID and status to the framework.
 
 ```ts
 import { ActionProxyClient } from '@actionproxy/sdk-js';
+import { randomUUID } from 'node:crypto';
 import { authorizeAndRunExternalTool } from './proxy-runner';
 
-const client = new ActionProxyClient({ baseUrl: 'http://localhost:8787' });
+const client = new ActionProxyClient({ baseUrl: 'http://127.0.0.1:8787' });
+type Email = { to: string; subject: string; body: string };
 
-await authorizeAndRunExternalTool({
-  agentId: 'support-agent',
-  client,
-  requestedBy: 'agent@example.com',
-  toolName: 'gmail.send_email',
-  reason: 'Send customer response',
-  input: {
-    to: 'customer@example.com',
-    subject: 'Refund update',
-    body: 'Your request is ready to send.',
-  },
-  execute: async (approvedInput) => {
-    return existingOrgEmailService.send(approvedInput);
-  },
-});
-```
-
-The `execute` function is intentionally outside ActionProxy. In a real org this can be an MCP server call, internal API, connector platform, queue worker, or existing service.
-
-## LangGraph
-
-Use ActionProxy at the LangGraph tool boundary. Let LangGraph manage graph state and resumes, while ActionProxy owns policy, approval, grants, and audit.
-
-```ts
-const sendEmailTool = tool(
-  async (input) =>
-    authorizeAndRunExternalTool({
-      agentId: 'langgraph-support-agent',
-      client: actionProxy,
-      requestedBy: 'langgraph@example.com',
+async function reviewEmail(input: Email, operationId: string) {
+  try {
+    return await authorizeAndRunExternalTool({
+      client,
+      agentId: 'support-agent',
+      requestedBy: 'agent@example.com',
       toolName: 'gmail.send_email',
-      reason: 'LangGraph customer-support action',
+      idempotencyKey: operationId,
+      reason: 'Send customer response',
       input,
-      execute: (approvedInput) => downstreamMcp.callTool('gmail.send_email', approvedInput),
-    }),
-  {
-    name: 'gmail.send_email',
-    description: 'Send a customer email after ActionProxy authorization.',
-    schema: emailSchema,
-  },
-);
+      execute: async (approved) => {
+        if (approved.to !== 'customer@example.com') {
+          throw new Error('Unexpected demo recipient');
+        }
+        console.log('Simulated send');
+      },
+    });
+  } catch {
+    // Keep SDK errors and provider data out of the model's transcript.
+    return { status: 'check_required' };
+  }
+}
+
+const email = {
+  to: 'customer@example.com',
+  subject: 'Refund update',
+  body: 'Your request is ready for review.',
+};
+console.log(await reviewEmail(email, randomUUID()));
 ```
 
-If the graph also uses LangGraph `interrupt()` for human review, keep that review as UX/state orchestration. The enforcement point remains the ActionProxy grant consumption before downstream execution.
+Open [Approvals](http://127.0.0.1:5173/#/approvals) within two minutes.
+Check the pending email. The callback should be silent until you approve,
+then print **Simulated send** once. Run a new simulation and reject it.
+The callback stays silent.
 
-## Mastra
+## Connect a framework
 
-Use ActionProxy inside a Mastra tool or workflow step. Mastra controls the workflow lifecycle; ActionProxy controls whether the downstream side effect may happen.
+These are integration points for an existing application. Use your
+framework's input schema and supply the operation ID from trusted application
+state. Give each new action its own ID and persist it before submission.
+A resumed action must keep its existing ID.
 
-```ts
-export const sendEmail = createTool({
-  id: 'gmail.send_email',
-  description: 'Send email through an existing downstream runner.',
-  inputSchema: emailSchema,
-  execute: async ({ context }) =>
-    authorizeAndRunExternalTool({
-      agentId: 'mastra-support-agent',
-      client: actionProxy,
-      requestedBy: 'mastra@example.com',
-      toolName: 'gmail.send_email',
-      reason: 'Mastra workflow email step',
-      input: context,
-      execute: (approvedInput) => downstreamMcp.callTool('gmail.send_email', approvedInput),
-    }),
-});
-```
+| Framework | Where to call `reviewEmail(input, operationId)` |
+| --- | --- |
+| LangGraph | Inside the tool function invoked by the graph. Store the operation ID before an interrupt or resume. |
+| Mastra | Inside the tool or workflow step that owns the send. |
+| Vercel AI SDK | Inside the tool's `execute` callback, including when using `needsApproval`. |
+| OpenAI Agents SDK | Inside the function tool's `execute` callback. |
 
-Mastra `suspend()` / `resume()` can still be used for workflow UX. Do not use Mastra as the only enforcement layer for external side effects; consume the ActionProxy grant before the downstream call.
+For a real tool, validate the approved input against the downstream schema
+and use that input for the effect. Keep the original proposal, raw results
+and provider errors out of model responses. Disable automatic retries.
+An exception can follow a successful send, and a timeout can leave a
+proposal pending. On `check_required`, stop and inspect the action in the
+console and the downstream system before considering another attempt.
 
-## Vercel AI SDK
-
-Use ActionProxy inside the AI SDK tool `execute` function, or pair AI SDK tool approval UI with ActionProxy's grant-backed authorization.
-
-```ts
-const sendEmail = tool({
-  description: 'Send a customer email after ActionProxy authorization.',
-  inputSchema: emailSchema,
-  execute: async (input) =>
-    authorizeAndRunExternalTool({
-      agentId: 'vercel-ai-sdk-agent',
-      client: actionProxy,
-      requestedBy: 'ai-sdk@example.com',
-      toolName: 'gmail.send_email',
-      reason: 'AI SDK tool call',
-      input,
-      execute: (approvedInput) => downstreamMcp.callTool('gmail.send_email', approvedInput),
-    }),
-});
-```
-
-If using AI SDK `needsApproval`, treat that as product UX. ActionProxy still provides the shared policy/audit record and the one-time grant consumed by the runner.
-
-## OpenAI Agents SDK
-
-Use ActionProxy inside an Agents SDK function tool. The Agents SDK can ask for tool approval; ActionProxy remains the system of record for policy and replay-resistant execution.
-
-```ts
-const sendEmail = tool({
-  name: 'gmail.send_email',
-  description: 'Send customer email through an existing runner.',
-  parameters: emailSchema,
-  execute: async (input) =>
-    authorizeAndRunExternalTool({
-      agentId: 'openai-agents-sdk-agent',
-      client: actionProxy,
-      requestedBy: 'agents-sdk@example.com',
-      toolName: 'gmail.send_email',
-      reason: 'Agents SDK function tool call',
-      input,
-      execute: (approvedInput) => downstreamMcp.callTool('gmail.send_email', approvedInput),
-    }),
-});
-```
-
-## MCP Wrapper
-
-Prefer MCP when the organization already has tools exposed as MCP servers:
-
-```bash
-./packages/mcp-wrapper/dist/index.js wrap --config examples/mcp-demo/actionproxy.mcp.yaml
-```
-
-The wrapper acts as the local MCP server that Codex or another MCP host starts. It reads downstream tools, submits every `tools/call` to ActionProxy as external execution, consumes the returned grant, and only then forwards to the downstream MCP server. This is the canonical proxy-first integration path for Codex and other MCP hosts.
-
-For copy-paste-ready commands that configure Codex, Claude Code, or another host to use ActionProxy as an MCP server, see `examples/mcp-hosts/README.md` or run:
-
-```bash
-corepack pnpm demo:mcp:hosts
-```
+If an MCP server already owns the tool, use the [MCP wrapper demo](../mcp-demo/README.md)
+and [host configuration guide](../mcp-hosts/README.md). Register only the
+wrapper with the host.

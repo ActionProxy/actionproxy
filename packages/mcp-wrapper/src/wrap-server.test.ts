@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ActionProxyMcpWrapper,
@@ -14,6 +15,7 @@ import {
   encodeLineDelimitedJsonRpcMessage,
   encodeJsonRpcMessage,
   resultDeliveryForMcpResult,
+  runStdioServer,
   type ActionProxyGateway,
   type ActionProxySubmitResponse,
   type DownstreamMcpClient,
@@ -827,6 +829,85 @@ describe('HttpActionProxyGateway', () => {
       expect(String(init?.body ?? '')).not.toContain('resolved-secret');
       expect(String(init?.body ?? '')).not.toContain('resolved-origin-proof');
     }
+  });
+});
+
+describe('host stdio', () => {
+  it('answers a newline host and gates its tool call before forwarding', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const responses: unknown[] = [];
+    output.on('data', (chunk: Buffer) => {
+      const line = chunk.toString('utf8');
+      expect(line.endsWith('\n')).toBe(true);
+      responses.push(JSON.parse(line));
+    });
+    const downstream = fakeDownstream();
+    const gateway = fakeGateway(submitted('pending_approval'), {
+      ...executedToolCall('toolcall_pending_approval', { query: 'reviewed' }),
+      status: 'authorized',
+    });
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+    await wrapper.initialize();
+    const session = runStdioServer(wrapper, input, output);
+    try {
+      const initialize = JSON.stringify({
+        jsonrpc: '2.0', id: 0, method: 'initialize',
+        params: { capabilities: {}, protocolVersion: '2025-06-18', clientInfo: { name: 'host', version: '1' } },
+      });
+      input.write(initialize.slice(0, 1));
+      input.write(initialize.slice(1) + '\n');
+      await vi.waitFor(() => expect(responses[0]).toMatchObject({ id: 0, result: { protocolVersion: '2025-06-18' } }));
+      input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n');
+      await vi.waitFor(() => expect(responses[1]).toMatchObject({
+        id: 1, result: { tools: [{ name: 'docs.search' }, { name: 'gmail.send_email' }] },
+      }));
+      input.write('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"docs.search","arguments":{"query":"original"}}}\n');
+      await vi.waitFor(() => expect(responses[2]).toMatchObject({ id: 2, result: { content: [{ type: 'text' }] } }));
+      expect(gateway.waitForToolCall).toHaveBeenCalledOnce();
+      expect(gateway.consumeExecutionGrant).toHaveBeenCalledBefore(vi.mocked(downstream.callTool));
+      expect(downstream.callTool).toHaveBeenCalledWith('docs.search', { query: 'reviewed' }, expect.anything());
+      expect(downstream.callTool).toHaveBeenCalledBefore(vi.mocked(gateway.reportExecutionGrantOutcome));
+    } finally {
+      input.end();
+      await session;
+    }
+    expect(downstream.close).toHaveBeenCalledOnce();
+  });
+
+  it('matches legacy framing with a fragmented header and exits on EOF', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const downstream = fakeDownstream();
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, fakeGateway(submitted('blocked')));
+    const session = runStdioServer(wrapper, input, output);
+    const body = '{"jsonrpc":"2.0","id":123,"method":"ping"}';
+    input.write('C');
+    input.end(`ontent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    await session;
+    const reply = String(output.read());
+    const [header, message] = reply.split('\r\n\r\n');
+    expect(header).toBe(`Content-Length: ${Buffer.byteLength(message!)}`);
+    expect(JSON.parse(message!)).toEqual({ jsonrpc: '2.0', id: 123, result: {} });
+    expect(downstream.close).toHaveBeenCalledOnce();
+  });
+
+  it('aborts waiting calls on EOF and never dispatches them', async () => {
+    const input = new PassThrough();
+    const downstream = fakeDownstream();
+    const gateway = fakeGateway(submitted('pending_approval'));
+    vi.mocked(gateway.waitForToolCall).mockImplementationOnce((_id, { signal }) =>
+      new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted')))));
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+    await wrapper.initialize();
+    const session = runStdioServer(wrapper, input, new PassThrough());
+    input.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"docs.search"}}\n');
+    await vi.waitFor(() => expect(gateway.waitForToolCall).toHaveBeenCalledOnce());
+    input.end();
+    await session;
+    expect(gateway.consumeExecutionGrant).not.toHaveBeenCalled();
+    expect(downstream.callTool).not.toHaveBeenCalled();
+    expect(downstream.close).toHaveBeenCalledOnce();
   });
 });
 

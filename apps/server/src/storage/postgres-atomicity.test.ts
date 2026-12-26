@@ -372,6 +372,37 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
     await expect(stores[0]!.listExecutionAttempts('default', { toolCallId: toolCall.id })).resolves.toEqual([]);
   });
 
+  it('seeks waiting grants across timestamp ties after excluding expired and consumed grants', async () => {
+    const workspaceId = randomUUID();
+    const availableAt = '2026-07-10T10:01:00.000Z';
+    const first = executionGrant({ id: `grant_z_${workspaceId}`, workspaceId });
+    const second = executionGrant({ id: `grant_a_${workspaceId}`, workspaceId });
+    for (const grant of [first, second, executionGrant({ workspaceId, consumedAt: availableAt }),
+      executionGrant({ workspaceId, expiresAt: availableAt })]) {
+      await stores[0]!.createExecutionGrant(grant);
+    }
+    const filters = { workspaceId, availableAt, limit: 1 };
+    await expect(stores[1]!.listExecutionGrants(filters)).resolves.toMatchObject([{ id: first.id }]);
+    await expect(stores[1]!.listExecutionGrants({ ...filters, before: first })).resolves.toMatchObject([{ id: second.id }]);
+    await expect(stores[1]!.listExecutionGrants({ ...filters, before: second })).resolves.toEqual([]);
+  });
+
+  it('rolls back a pending action and reservation on approval publication failure', async () => {
+    const suffix = randomUUID();
+    const fixture = authorizedApproval({
+      id: `approval_rollback_${suffix}`, requiredApprovals: 1, toolCallId: `toolcall_rollback_${suffix}`,
+    });
+    const idempotency = executionIdempotency(fixture.toolCall, { key: `rollback_${suffix}` });
+    await stores[0]!.createApproval(fixture.approval);
+    await expect(stores[0]!.createToolCallIdempotentlyAtomically({
+      approval: fixture.approval, idempotency, toolCall: fixture.toolCall,
+    })).rejects.toThrow();
+    await expect(stores[1]!.getToolCall(fixture.toolCall.id)).resolves.toBeUndefined();
+    await expect(stores[1]!.getIdempotencyRecord(
+      idempotency.workspaceId, idempotency.route, idempotency.key,
+    )).resolves.toBeUndefined();
+  });
+
   it('atomically scopes keyed logical actions by tenant across Postgres pools', async () => {
     const suffix = randomUUID();
     const candidates = Array.from({ length: 12 }, (_, index) =>

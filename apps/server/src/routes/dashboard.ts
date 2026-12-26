@@ -159,6 +159,7 @@ export async function registerDashboardRoutes(
       },
       auditIntegrity: {
         checked: auditVerification.checked,
+        partial: auditVerification.partial,
         errorCount: auditVerification.errors.length,
         errorsByReason: countAuditErrorsByReason(auditVerification.errors),
         lastEventHash: auditVerification.lastEventHash,

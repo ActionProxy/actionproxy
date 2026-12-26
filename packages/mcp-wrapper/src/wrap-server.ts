@@ -648,6 +648,10 @@ export class McpJsonRpcServer {
     private readonly sessionNonce: string = randomUUID(),
   ) {}
 
+  cancelActiveCalls(): void {
+    for (const controller of this.activeCalls.values()) controller.abort();
+  }
+
   async handle(message: JsonRpcMessage): Promise<JsonRpcMessage | undefined> {
     if (!isRequest(message)) return undefined;
     if (message.method === 'notifications/cancelled') {
@@ -704,37 +708,74 @@ export class McpJsonRpcServer {
   }
 }
 
-export async function runStdioServer(wrapper: ActionProxyMcpWrapper): Promise<void> {
+export async function runStdioServer(
+  wrapper: ActionProxyMcpWrapper,
+  input: Readable = process.stdin,
+  output: Writable = process.stdout,
+): Promise<void> {
   const server = new McpJsonRpcServer(wrapper);
-  const framer = new JsonRpcFramer();
-  let failed = false;
-
-  process.stdin.on('data', (chunk) => {
-    if (failed) return;
+  const pending = new Set<Promise<void>>();
+  let framer: JsonRpcFramer | NewlineJsonRpcFramer | undefined;
+  let encode = encodeLineDelimitedJsonRpcMessage;
+  let finish: () => void;
+  const closed = new Promise<void>((resolve) => { finish = resolve; });
+  const shutdown = () => {
+    input.pause();
+    server.cancelActiveCalls();
+    finish();
+  };
+  const send = (message: JsonRpcMessage) => {
+    if (output.writable) output.write(encode(message));
+  };
+  const receive = (chunk: Buffer) => {
+    if (!chunk.length) return;
+    if (!framer) {
+      // A JSON-RPC object cannot begin with C. Select once, even if the
+      // legacy Content-Length header arrives one byte at a time.
+      if (chunk[0] === 67 || chunk[0] === 99) {
+        framer = new JsonRpcFramer();
+        encode = encodeJsonRpcMessage;
+      } else {
+        framer = new NewlineJsonRpcFramer();
+      }
+    }
     let messages: JsonRpcMessage[];
     try {
-      messages = framer.push(Buffer.from(chunk));
+      messages = framer.push(chunk);
     } catch {
-      failed = true;
-      process.stdin.pause();
-      process.stdout.write(encodeJsonRpcMessage(rpcError(null, -32700, 'Invalid or oversized JSON-RPC frame.')));
+      send(rpcError(null, -32700, 'Invalid or oversized JSON-RPC frame.'));
+      shutdown();
       return;
     }
     for (const message of messages) {
-      void server.handle(message).then((result) => {
-        if (result) process.stdout.write(encodeJsonRpcMessage(result));
-      }).catch(() => {
-        process.stdout.write(encodeJsonRpcMessage(rpcError(message.id, -32000, 'MCP request failed.')));
-      });
+      const task = server.handle(message).then(
+        (result) => { if (result) send(result); },
+        () => send(rpcError(message?.id ?? null, -32000, 'MCP request failed.')),
+      ).finally(() => pending.delete(task));
+      pending.add(task);
     }
-  });
-
-  const shutdown = async () => {
-    await wrapper.close();
-    process.exit(0);
   };
+  input.once('end', shutdown);
+  input.once('close', shutdown);
+  input.once('error', shutdown);
+  output.once('error', shutdown);
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+  input.on('data', receive);
+  try {
+    await closed;
+    input.off('data', receive);
+    // Let cancelled requests record their outcome before closing the child.
+    await Promise.allSettled(pending);
+    await wrapper.close();
+  } finally {
+    input.off('end', shutdown);
+    input.off('close', shutdown);
+    input.off('error', shutdown);
+    output.off('error', shutdown);
+    process.off('SIGINT', shutdown);
+    process.off('SIGTERM', shutdown);
+  }
 }
 
 export interface JsonRpcMessage {
@@ -814,13 +855,12 @@ export class NewlineJsonRpcFramer {
         return messages;
       }
 
-      const line = this.buffer.slice(0, lineEnd).trim();
+      const line = this.buffer.slice(0, lineEnd);
       this.buffer = this.buffer.slice(lineEnd + 1);
-      if (!line) continue;
       if (Buffer.byteLength(line, 'utf8') > this.maxFrameBytes) {
         throw new McpFrameLimitError(`MCP newline frame exceeds ${this.maxFrameBytes} bytes.`);
       }
-
+      if (!line.trim()) continue;
       messages.push(JSON.parse(line) as JsonRpcMessage);
     }
   }

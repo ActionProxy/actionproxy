@@ -33,6 +33,14 @@ test("generated OpenAPI artifact is deterministic and current", async () => {
   assert.match(output, /OpenAPI contract is current/u);
 });
 
+test("policy reads and conditional writes share a revision validator", () => {
+  const policy = buildOpenApiDocument().paths["/v1/policy"];
+  assert.equal(policy.get.responses["200"].headers.ETag.schema.type, "string");
+  assert.ok(policy.put.parameters.some((parameter) =>
+    parameter.name === "If-Match" && parameter.in === "header" && !parameter.required));
+  assert.ok(policy.put.responses["412"]);
+});
+
 test("OpenAPI operations exactly match the Community Fastify route surface", async () => {
   const actualRoutes = [];
   for (const source of COMMUNITY_ROUTE_SOURCES) {

@@ -1,37 +1,50 @@
-# Demo agent
+# Run a scripted support agent
 
-This is a deterministic local customer-support demo agent. It does not call an LLM, Gmail, Salesforce, Jira, Slack, or any real external service. It only proposes tool calls to the local ActionProxy server so the gateway can allow, queue, or block them.
+The [demo agent](demo-agent.mjs) submits three requests to the local gateway.
+The gateway runs the mock tools. No model, provider account or API key is
+required.
 
-## Run
+## Start the demo
 
-Terminal 1 — start the ActionProxy gateway:
+Use this checkout with Node.js 24.23.0 or a later 24.x release and Corepack.
+Run commands from the repository root. The development gateway gives local
+callers admin access. Keep it on loopback and use sample data.
+
+**Terminal 1 · Start the gateway and console.** If `corepack pnpm dev` is
+already running, skip this step. Otherwise stop any other demo on ports
+8787 and 5173 first.
 
 ```bash
-corepack pnpm dev:server
+corepack pnpm install --frozen-lockfile &&
+corepack pnpm dev
 ```
 
-Terminal 2 — start the dashboard:
-
-```bash
-corepack pnpm dev:web
-```
-
-Terminal 3 — run the demo agent:
+**Terminal 2 · Run the agent.** Wait for the gateway and console to start.
 
 ```bash
 node examples/demo-agent/demo-agent.mjs
 ```
 
-The script submits three proposed actions:
+The script prints the result of each proposal and exits. It leaves the
+email pending while it tries the deletion.
 
-1. `docs.search`, which executes immediately in mock mode.
-2. `gmail.send_email`, which creates a pending approval.
-3. `dangerous.delete_customer`, which is blocked by policy.
+| Tool | Expected status |
+| --- | --- |
+| `docs.search` | `executed` |
+| `gmail.send_email` | `pending_approval` |
+| `dangerous.delete_customer` | `blocked` |
 
-Use the dashboard at `http://127.0.0.1:5173` to approve or reject the pending email, inspect recent tool calls, and watch the audit timeline.
+## Review the email
 
-## Override server URL
+1. Open [Approvals](http://127.0.0.1:5173/#/approvals) and select the email.
+   Expand **Technical details and integrity evidence**. Match **Approval**
+   to the ID printed by the script.
+2. Check the recipient `customer@example.com`, subject **Refund policy update**
+   and message. Choose **Approve exact proposal** to run the mock once.
+   To stop the send, choose **Reject**, enter a reason and confirm.
+3. Search [Audit](http://127.0.0.1:5173/#/audit) for the email's **Tool call**
+   ID. Check that the result matches your decision. No real email is sent.
 
-```bash
-ACTIONPROXY_BASE_URL=http://127.0.0.1:8787 node examples/demo-agent/demo-agent.mjs
-```
+Stop the gateway and console with Ctrl+C. To target another local demo,
+set `ACTIONPROXY_BASE_URL` to its loopback URL before running the script.
+Use that demo's console for review.

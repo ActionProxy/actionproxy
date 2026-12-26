@@ -1,21 +1,38 @@
 # Troubleshooting
 
+## Quickstart did not open
+
+Check how you started the [local demo](../README.md#first-run).
+Each method opens a different address.
+
+- **Compose** opens the [container console](http://127.0.0.1:8787/app#/demo).
+  Run `docker compose ps` and check that the gateway is healthy.
+- **macOS launcher** prints the Quickstart URL with `./actionproxy status`.
+  The assigned port can change after a restart.
+- **Node** opens the [development console](http://127.0.0.1:5173/#/demo).
+  For `corepack pnpm dev`, check that the API on port 8787 and Vite on 5173
+  both started.
+
+If Compose fails to start, run `docker compose logs --tail 50 actionproxy`
+from the checkout. Inspect logs locally and remove sensitive data before
+sharing. If Compose rejects `--wait`, update Docker Compose or run
+`docker compose up --build` in the foreground and open the console when
+the server is ready. Leave that terminal open.
+
 ## Corepack or pnpm reports an unsupported Node release
 
-ActionProxy supports Node 22–24 and recommends Node 24. Select a supported
-release with your existing Node installation or version manager, then verify
-the active shell before invoking Corepack:
+This checkout needs Node.js 24.23.0 or a later 24.x release. The
+[v0.1.1 release](OSS_TEST_STATUS.md#current-release-status) supports
+Node.js 22–24. A Docker Compose build supplies its own runtime.
+
+If you already use nvm, run `nvm install` in the checkout to select the
+version in `.nvmrc`. Other version managers can use `.node-version`.
+Check both tools in the same shell before retrying.
 
 ```bash
 node --version
-corepack enable
 corepack pnpm --version
 ```
-
-The repository includes `.nvmrc` and `.node-version`. If you already use
-`nvm`, `nvm install 24` followed by `nvm use` selects the recommended release;
-tools such as `asdf` and `mise` can use `.node-version` instead. ActionProxy
-does not require or install a particular version manager.
 
 If Corepack fails with `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING`, the active
 shell is usually still running an unsupported Node release with a pnpm 11
@@ -23,36 +40,27 @@ shim. Confirm that
 `node --version` prints a supported release before retrying. After changing
 Node versions, open a new shell if the old Corepack executable remains cached.
 
-The expected pnpm release is the exact version in the root `packageManager`
-field. If an older Corepack cache is damaged, remove it using the documented
-procedure for your Node/version-manager installation and rerun `corepack
-enable`; do not copy a global pnpm installation into the repository.
+The root [package.json](../package.json) pins pnpm in `packageManager`.
+If Corepack is missing, check your Node.js installation. Running
+`corepack pnpm` directly avoids a global pnpm dependency.
 
 ## Port 8787 or 5173 is occupied
 
-The beginner command uses a Docker-assigned loopback port, so an occupied 8787
-does not require manual intervention:
+With Docker Compose, set a free host port. In a POSIX shell, run the
+following from the repository root.
 
 ```bash
-./actionproxy local --port auto
+ACTIONPROXY_DOCKER_PORT=18787 docker compose up --build --detach --wait
 ```
+
+Open [Quickstart on port 18787](http://127.0.0.1:18787/app#/demo).
+Use the same port in the `--gateway` URL for the file runner. The
+macOS launcher chooses a free loopback port automatically.
 
 `corepack pnpm dev` starts the API on `127.0.0.1:8787` and Vite on
 `127.0.0.1:5173`. Stop the process using the occupied port, or set an explicit
 server port before starting the server-only command. The combined supervisor
 stops both children when either cannot start.
-
-For Docker, choose another host port without changing the container port:
-
-```bash
-ACTIONPROXY_DOCKER_PORT=18787 docker compose up --build
-```
-
-## The browser route returns the wrong page
-
-Use `http://127.0.0.1:5173/#/demo` with Vite. Use
-`http://127.0.0.1:8787/app#/demo` when the server is serving the bundled Docker
-console.
 
 ## SQLite cannot start
 
@@ -63,18 +71,29 @@ process has not exceeded the bounded startup-lock timeout.
 
 ## An MCP tool is missing
 
-Run the wrapper doctor first:
+If the host stalls during initialization, check the
+[wrapper version](ADOPTING.md#mcp-consumer-path). The 0.1.1 npm wrapper
+expects legacy `Content-Length` headers. For newline-only hosts use the
+source build from this checkout.
+
+To check the bundled example after installing dependencies, run the
+following from the repository root. Discovery executes the configured
+child command with your permissions. Review the configuration first.
 
 ```bash
-corepack pnpm --filter @actionproxy/mcp-wrapper build
-./packages/mcp-wrapper/dist/index.js doctor \
+corepack pnpm --filter @actionproxy/mcp-wrapper build &&
+node packages/mcp-wrapper/dist/index.js doctor \
   --config examples/mcp-demo/actionproxy.mcp.yaml --discover --json
 ```
 
-Discovery starts the configured child command and is not a sandbox. Use it only
-for reviewed local profiles.
+Discovery checks the tool catalog. Run the [MCP demo](../examples/mcp-demo/README.md)
+to exercise approval, denial and dispatch.
 
 ## `tunnel-client` is missing or incompatible
+
+The ChatGPT integration remains experimental. The v0.1.1 wrapper cannot
+handle newline-only hosts. [Live tunnel validation](OSS_TEST_STATUS.md#current-release-status)
+is still open.
 
 The ChatGPT journey offers `I` only when an interactive user explicitly chooses
 the ActionProxy-reviewed convenience install. You can inspect or invoke the

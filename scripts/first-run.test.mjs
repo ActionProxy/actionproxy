@@ -21,6 +21,7 @@ import {
   createStatusSnapshot,
   dockerProgressStage,
   firstRunPaths,
+  isSupportedNode,
   extractSingleZipEntry,
   mcpCommand,
   parseArguments,
@@ -38,6 +39,7 @@ import {
   validateDoctorReport,
   validateTunnelHealthUrl,
   validateTunnelClientDistribution,
+  writeIntegrationStarter,
 } from "./first-run.mjs";
 
 const containerId = "a".repeat(64);
@@ -270,6 +272,13 @@ test("integration starters are deterministic, local-only, and machine-readable",
     assert.deepEqual(first, second);
     assert.equal(first.schemaVersion, INTEGRATION_STARTER_SCHEMA_VERSION);
     assert.equal(first.mode, mode);
+    const readme = first.files.find(
+      (file) => file.path === "README.md",
+    ).content;
+    assert.match(readme, /24\.23\.0 or a later Node 24/u);
+    assert.doesNotMatch(readme, /unpublished/u);
+    if (mode !== "http") assert.match(readme, /separate npm release/u);
+    if (mode === "mcp") assert.match(readme, /npm --silent run wrap/u);
     assert.ok(first.proofChecklist.length >= 2);
     assert.ok(
       first.proofChecklist.every((item) =>
@@ -342,11 +351,11 @@ test("integration starters are deterministic, local-only, and machine-readable",
   });
   assert.match(
     sdkStarter.files.find((file) => file.path === "README.md").content,
-    /exact package is also available from npm/u,
+    /same version number is available from npm/u,
   );
   assert.match(
     sdkStarter.files.find((file) => file.path === "README.md").content,
-    /generated starter stays bound to the reviewed source checkout and does not probe the registry/u,
+    /installs the local `vendor\/actionproxy-sdk-js-0\.1\.1\.tgz` archive from the reviewed checkout and does not probe the registry/u,
   );
   const mcpConfig = createIntegrationStarter("mcp").files.find(
     (file) => file.path === "actionproxy.mcp.yaml",
@@ -364,6 +373,54 @@ test("integration starters are deterministic, local-only, and machine-readable",
   assert.match(httpProof, /pending_approval/u);
   assert.match(httpProof, /execution-attempts/u);
   assert.match(httpProof, /\/v1\/audit\/verify/u);
+});
+
+test("generated package starters accept both checkout names and reject mismatched manifests", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "actionproxy-prepare-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // Never install dependencies in the fixture. Only simulate the pack output.
+  fs.writeFileSync(
+    path.join(root, "corepack"),
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes("pack")) {
+  require("node:fs").writeFileSync(args[args.indexOf("--out") + 1], args[2]);
+} else if (args.join(" ") !== "pnpm install --frozen-lockfile") process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  for (const mode of ["sdk", "mcp"]) {
+    const starter = createIntegrationStarter(mode, { actionProxySource: root });
+    writeIntegrationStarter(starter, mode, { currentWorkingDirectory: root });
+    const { packageName, version, archive } = starter.packageSource;
+    const directory = path.join(root, "packages", packageName.split("/")[1]);
+    fs.mkdirSync(directory, { recursive: true });
+    const prepare = (name, rootVersion = version, dependency = packageName) => {
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({ name, version: rootVersion }),
+      );
+      fs.writeFileSync(
+        path.join(directory, "package.json"),
+        JSON.stringify({ name: dependency, license: "Apache-2.0", version }),
+      );
+      return spawnSync(process.execPath, ["prepare-local-package.mjs"], {
+        cwd: path.join(root, mode),
+        encoding: "utf8",
+        env: { PATH: root },
+      });
+    };
+    assert.match(prepare("other").stderr, /Expected the reviewed ActionProxy/u);
+    assert.match(prepare("actionproxy", "9.9.9").stderr, /Expected the reviewed ActionProxy/u);
+    assert.match(prepare("actionproxy", version, "other").stderr, /package identity/u);
+    assert.equal(fs.existsSync(path.join(root, mode, archive)), false);
+    for (const name of ["actionproxy", "actionproxy-monorepo"]) {
+      const result = prepare(name);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.readFileSync(path.join(root, mode, archive), "utf8"), packageName);
+    }
+  }
 });
 
 test("integrate writes a new isolated starter and never overwrites it", async () => {
@@ -3041,6 +3098,65 @@ test("doctor is read-only and emits an allowlisted JSON report", async () => {
   }
 });
 
+test("doctor distinguishes a deliberate stop from a missing or unhealthy gateway", async () => {
+  const fixture = createFixture();
+  const base = fixture.dependencies();
+  const diagnose = async (running) => {
+    let output = "";
+    const code = await runFirstRun(
+      { args: ["doctor", "--json"], repoRoot: fixture.repoRoot },
+      {
+        ...base,
+        fetchFn: async () => ({ ok: false, status: 503 }),
+        runCommand: async (executable, args, options) => {
+          if (args.includes("ps") && !running)
+            return { code: 0, stderr: "", stdout: "" };
+          return base.runCommand(executable, args, options);
+        },
+        stdout: {
+          write: (value) => {
+            output += value;
+          },
+        },
+      },
+    );
+    const report = JSON.parse(output);
+    assert.equal(report.gateway.healthy, false);
+    assert.deepEqual(report.checks.slice(-3), [
+      { id: "storage", state: "pending" },
+      { id: "loopback", state: "pending" },
+      { id: "tool_discovery", state: "pending" },
+    ]);
+    return {
+      code,
+      gateway: report.checks.find((check) => check.id === "gateway"),
+    };
+  };
+  const failure = {
+    code: 1,
+    gateway: {
+      id: "gateway",
+      state: "fail",
+      remediationCode: "gateway_unhealthy",
+    },
+  };
+  try {
+    await runFirstRun(
+      { args: ["local", "--no-open"], repoRoot: fixture.repoRoot },
+      base,
+    );
+    assert.deepEqual(await diagnose(false), failure);
+    await runFirstRun({ args: ["stop"], repoRoot: fixture.repoRoot }, base);
+    assert.deepEqual(await diagnose(false), {
+      code: 0,
+      gateway: { id: "gateway", state: "pending" },
+    });
+    assert.deepEqual(await diagnose(true), failure);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("doctor fails a recorded gateway whose live binding is not loopback-only", async () => {
   const fixture = createFixture();
   try {
@@ -3621,6 +3737,57 @@ test("stop retains the volume while reset requires the exact phrase and removes 
     assert.equal(fs.existsSync(path.join(markerDirectory, "keep.json")), true);
   } finally {
     fixture.cleanup();
+  }
+});
+
+test("the POSIX shim and launcher agree on the minimum Node release and the missing-runtime remedy", () => {
+  const shim = fileURLToPath(new URL("../actionproxy", import.meta.url));
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "actionproxy-shim-"));
+  try {
+    fs.symlinkSync("/usr/bin/dirname", path.join(bin, "dirname"));
+    const missing = spawnSync(shim, ["--version"], {
+      encoding: "utf8",
+      env: { PATH: bin },
+    });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /NODE_MISSING.*24\.23\.0 or a later Node 24/u);
+    fs.symlinkSync(process.execPath, path.join(bin, "node"));
+    const hook = path.join(bin, "node-version.cjs");
+    fs.writeFileSync(
+      hook,
+      'Object.defineProperty(process.versions, "node", {value: process.env.TEST_NODE_VERSION});',
+    );
+    for (const [version, supported] of [
+      ["20.19.1", false],
+      ["22.15.0", false],
+      ["24.22.3", false],
+      ["24.23.0-rc.1", false],
+      ["24.23.0", true],
+      ["24.24.0", true],
+      ["25.0.0", false],
+    ]) {
+      assert.equal(isSupportedNode(version), supported, version);
+      const result = spawnSync(shim, ["--version"], {
+        encoding: "utf8",
+        env: {
+          PATH: bin,
+          NODE_OPTIONS: `--require="${hook}"`,
+          TEST_NODE_VERSION: version,
+        },
+      });
+      assert.equal(
+        result.status,
+        supported ? 0 : 1,
+        `${version}: ${result.stderr}`,
+      );
+      if (!supported)
+        assert.match(
+          result.stderr,
+          /NODE_UNSUPPORTED.*24\.23\.0 or a later Node 24/u,
+        );
+    }
+  } finally {
+    fs.rmSync(bin, { recursive: true, force: true });
   }
 });
 

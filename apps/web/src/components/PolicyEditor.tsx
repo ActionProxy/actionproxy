@@ -39,6 +39,7 @@ interface PolicyEditorProps {
   observedTools?: ObservedToolRecord[];
   onAction: (action: () => Promise<void>) => Promise<void>;
   policyFile: PolicyFile | null;
+  policyRevision?: string | null;
   policySummary: PolicySummary | null;
   simulationSeed?: ObservedToolRecord | null;
 }
@@ -146,8 +147,7 @@ const policyCategories: PolicyCategory[] = [
     title: "Customer records",
   },
   {
-    description:
-      "Refund proposals represented by deterministic mock tools.",
+    description: "Refund proposals represented by deterministic mock tools.",
     id: "financial",
     providers: ["payments"],
     title: "Financial",
@@ -210,12 +210,25 @@ export function PolicyEditor({
   observedTools = [],
   onAction,
   policyFile,
+  policyRevision,
   policySummary,
   simulationSeed,
 }: PolicyEditorProps) {
   const sourcePolicy = useMemo(
     () => policyFile ?? summaryToPolicy(policySummary),
     [policyFile, policySummary],
+  );
+  // A summary omits conditions, approvers, redaction and grant settings. It can
+  // supply a read-only view, never the source for a replacement or simulation.
+  const [baseFile, setBaseFile] = useState(policyFile);
+  const [baseRevision, setBaseRevision] = useState(policyRevision);
+  const [saving, setSaving] = useState(false);
+  const current = Boolean(
+    policyFile &&
+    baseFile &&
+    policyRevision !== null &&
+    baseRevision === policyRevision &&
+    JSON.stringify(baseFile) === JSON.stringify(policyFile),
   );
   const [activeEditor, setActiveEditor] = useState<PolicyEditTarget | null>(
     null,
@@ -232,10 +245,12 @@ export function PolicyEditor({
 
   useEffect(() => {
     if (dirty || activeEditor || !sourcePolicy) return;
+    setBaseFile(policyFile);
+    setBaseRevision(policyRevision);
     setDefaultRule(editableRule("default", sourcePolicy.default));
     setRules(policyToRows(sourcePolicy));
     setVersion(sourcePolicy.version);
-  }, [activeEditor, dirty, sourcePolicy]);
+  }, [activeEditor, dirty, policyFile, policyRevision, sourcePolicy]);
 
   function markDirty() {
     setDirty(true);
@@ -250,7 +265,8 @@ export function PolicyEditor({
   const activeRuleMessage = activeRule
     ? focusedRuleMessage(activeRule, rules)
     : undefined;
-  const canSave = Boolean(sourcePolicy && validation.ok && !activeRuleMessage);
+  const canSave = current && !saving && validation.ok && !activeRuleMessage;
+  const editingDisabled = !current || saving || Boolean(activeEditor);
   const ruleCount = rules.length;
   const displayPolicy = sourcePolicy
     ? buildPolicy(version, defaultRule, rules)
@@ -266,12 +282,19 @@ export function PolicyEditor({
     nextDefaultRule: EditableRule,
     nextRules: EditableRule[],
   ) {
-    await onAction(async () => {
-      const result = await savePolicy(
-        buildPolicy(version, nextDefaultRule, nextRules),
-      );
-      applySavedPolicy(result.policy);
-    });
+    if (!current || saving) return;
+    setSaving(true);
+    try {
+      await onAction(async () => {
+        const result = await savePolicy(
+          buildPolicy(version, nextDefaultRule, nextRules),
+          baseRevision ?? undefined,
+        );
+        applySavedPolicy(result.policy);
+      });
+    } finally {
+      setSaving(false);
+    }
   }
 
   function applySavedPolicy(policy: PolicyFile) {
@@ -338,10 +361,11 @@ export function PolicyEditor({
   }
 
   function cancelEdit() {
-    if (!sourcePolicy) return;
-    setDefaultRule(editableRule("default", sourcePolicy.default));
+    setDefaultRule(editableRule("default", sourcePolicy?.default));
     setRules(policyToRows(sourcePolicy));
-    setVersion(sourcePolicy.version);
+    setVersion(sourcePolicy?.version ?? 1);
+    setBaseFile(policyFile);
+    setBaseRevision(policyRevision);
     setDirty(false);
     setActiveEditor(null);
   }
@@ -361,7 +385,7 @@ export function PolicyEditor({
         <div className="policy-editor-toolbar">
           <span className="policy-count">{ruleCount} tool rules</span>
           <button
-            disabled={Boolean(activeEditor)}
+            disabled={editingDisabled}
             type="button"
             onClick={() => addRule()}
           >
@@ -372,6 +396,13 @@ export function PolicyEditor({
       </div>
 
       {feedback && <p className="success-note">{feedback}</p>}
+      {sourcePolicy && !current && (
+        <p className="field-error" role="alert">
+          {activeEditor
+            ? "The policy changed or is unavailable. Copy your edits, cancel, and review the latest policy before saving."
+            : "Editing is disabled until the full policy and its revision are available. Refresh gateway data to retry."}
+        </p>
+      )}
 
       {activeEditor?.type === "default" && (
         <form className="policy-focused-editor" onSubmit={handleSave}>
@@ -441,7 +472,12 @@ export function PolicyEditor({
               <Check size={18} aria-hidden="true" />
               Save default
             </button>
-            <button className="secondary" type="button" onClick={cancelEdit}>
+            <button
+              className="secondary"
+              disabled={saving}
+              type="button"
+              onClick={cancelEdit}
+            >
               <X size={18} aria-hidden="true" />
               Cancel
             </button>
@@ -625,6 +661,7 @@ export function PolicyEditor({
             {!activeEditor.isNew && (
               <button
                 className="secondary danger-action"
+                disabled={!current || saving}
                 type="button"
                 onClick={() => void deleteActiveRule()}
               >
@@ -632,7 +669,12 @@ export function PolicyEditor({
                 Delete rule
               </button>
             )}
-            <button className="secondary" type="button" onClick={cancelEdit}>
+            <button
+              className="secondary"
+              disabled={saving}
+              type="button"
+              onClick={cancelEdit}
+            >
               <X size={18} aria-hidden="true" />
               Cancel
             </button>
@@ -658,7 +700,7 @@ export function PolicyEditor({
                   return (
                     <button
                       className="secondary"
-                      disabled={exists || Boolean(activeEditor)}
+                      disabled={exists || editingDisabled}
                       key={`${tool.profileId}:${tool.name}`}
                       type="button"
                       onClick={() => {
@@ -692,7 +734,7 @@ export function PolicyEditor({
           )}
           <PolicyReadView
             activePattern={activeRule?.pattern}
-            editingDisabled={Boolean(activeEditor)}
+            editingDisabled={editingDisabled}
             observedTools={observedTools}
             onAddRuleForCategory={addRuleForCategory}
             onEditDefault={editDefaultRule}
@@ -700,10 +742,12 @@ export function PolicyEditor({
             policy={displayPolicy ?? sourcePolicy}
             ruleIds={rules.map((rule) => [rule.pattern, rule.id] as const)}
           />
-          <PolicySimulator
-            policy={displayPolicy ?? sourcePolicy}
-            seedTool={simulationSeed}
-          />
+          {current && (
+            <PolicySimulator
+              policy={displayPolicy ?? sourcePolicy}
+              seedTool={simulationSeed}
+            />
+          )}
         </>
       )}
       {!sourcePolicy && <p className="empty">Policy unavailable.</p>}

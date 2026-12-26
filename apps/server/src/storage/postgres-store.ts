@@ -50,6 +50,7 @@ import type {
   ContentExposureRecord,
   ListContentExposuresInput,
   ListContentExposuresResult,
+  ListExecutionGrantsFilters,
   ListToolCallsFilters,
   Store,
 } from './store';
@@ -123,8 +124,15 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     await this.pool.end();
   }
 
-  async createToolCall(record: ToolCallRecord): Promise<ToolCallRecord> {
-    await this.writeToolCall(record);
+  async createToolCall(record: ToolCallRecord, approval?: ApprovalRecord): Promise<ToolCallRecord> {
+    if (approval) {
+      await this.withTransaction(async (client) => {
+        await this.writeToolCall(record, client, false);
+        await this.writeApproval(approval, client, false);
+      });
+    } else {
+      await this.writeToolCall(record);
+    }
     return record;
   }
 
@@ -151,6 +159,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
       );
       if (inserted.rows[0]) {
         await this.writeToolCall(input.toolCall, client, false);
+        if (input.approval) await this.writeApproval(input.approval, client, false);
         return { idempotency: input.idempotency, outcome: 'created', toolCall: input.toolCall };
       }
 
@@ -895,14 +904,17 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     return row ? executionGrantFromRow(row) : undefined;
   }
 
-  async listExecutionGrants(filters: { limit?: number; workspaceId?: string } = {}): Promise<ExecutionGrantRecord[]> {
+  async listExecutionGrants(filters: ListExecutionGrantsFilters = {}): Promise<ExecutionGrantRecord[]> {
     const limit = Math.max(1, Math.min(filters.limit ?? 100, 1000));
-    const result = filters.workspaceId
-      ? await this.pool.query('SELECT * FROM execution_grants WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2', [
-          filters.workspaceId,
-          limit,
-        ])
-      : await this.pool.query('SELECT * FROM execution_grants ORDER BY created_at DESC LIMIT $1', [limit]);
+    const result = await this.pool.query(
+      `SELECT * FROM execution_grants
+       WHERE ($1::text IS NULL OR workspace_id = $1)
+         AND ($2::text IS NULL OR (consumed_at IS NULL AND expires_at > $2))
+         AND ($3::text IS NULL OR (created_at, id) < ($3, $4::text))
+       ORDER BY created_at DESC, id DESC LIMIT $5`,
+      [filters.workspaceId ?? null, filters.availableAt ?? null, filters.before?.createdAt ?? null,
+        filters.before?.id ?? null, limit],
+    );
     return result.rows.map(executionGrantFromRow);
   }
 
@@ -1655,8 +1667,8 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     );
   }
 
-  private async writeApproval(record: ApprovalRecord): Promise<void> {
-    await this.pool.query(
+  private async writeApproval(record: ApprovalRecord, queryable: PgQueryable = this.pool, upsert = true): Promise<void> {
+    await queryable.query(
       `
         INSERT INTO approvals (
           id, workspace_id, tool_call_id, status, requested_by, requested_by_auth_json,
@@ -1669,7 +1681,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
           $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32
         )
-        ON CONFLICT (id) DO UPDATE SET
+        ${upsert ? `ON CONFLICT (id) DO UPDATE SET
           workspace_id = EXCLUDED.workspace_id,
           tool_call_id = EXCLUDED.tool_call_id,
           status = EXCLUDED.status,
@@ -1700,7 +1712,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
           separation_of_duties = EXCLUDED.separation_of_duties,
           decisions_json = EXCLUDED.decisions_json,
           created_at = EXCLUDED.created_at,
-          updated_at = EXCLUDED.updated_at
+          updated_at = EXCLUDED.updated_at` : ''}
       `,
       [
         record.id,

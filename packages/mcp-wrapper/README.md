@@ -1,63 +1,181 @@
-# ActionProxy MCP Wrapper
+# ActionProxy MCP wrapper
 
-Wrap downstream MCP servers with ActionProxy approval, one-time execution grants, and audit.
+Keep your existing stdio MCP server and its credentials. Register **only the
+wrapper** with your host. The wrapper discovers the server's tools and checks
+each call with a separate ActionProxy gateway before forwarding it.
 
-This package is the local stdio proxy; it does not install or start the
-ActionProxy gateway. Complete the local gateway proof first, then verify and
-install the exact wrapper version:
+| Connection | What travels over it |
+| --- | --- |
+| Host → wrapper | MCP discovery and tool requests over stdio |
+| Wrapper → gateway | HTTP proposals, decisions, grant consumption and outcomes |
+| Wrapper → downstream server | Discovery, then calls with the approved arguments over stdio |
+
+**Check framing first.** For a host that sends one JSON-RPC message per
+line, use the source build. The released `@actionproxy/mcp-wrapper@0.1.1`
+expects legacy `Content-Length` headers from the host. A newline-only host
+can stall during initialization. The downstream connection has a separate
+[framing setting](#config).
+
+## Try the three mock tools
+
+Use a clean ActionProxy source checkout, Node.js 24.23.0 or a later 24.x
+release and Corepack. Stop any other gateway on port 8787. The local
+development gateway grants implicit administrator access. Keep it on
+loopback and use only sample data.
+
+**Terminal 1 · Start the gateway** from the checkout root. Proxy mode
+disables the gateway's own mock execution.
+
+```bash
+corepack pnpm install --frozen-lockfile &&
+corepack pnpm dev:proxy
+```
+
+**Terminal 2 · Start the console** from the same root.
+
+```bash
+corepack pnpm dev:web
+```
+
+**Terminal 3 · Run a local test host.** Review the bundled
+`examples/mcp-demo/actionproxy.mcp.yaml` and `server.mjs` first. This
+command builds the wrapper and launches the configured mock server.
+
+```bash
+corepack pnpm demo:mcp:manual
+```
+
+1. Watch `docs.search` return a result. No review is needed.
+2. When the email pauses, open [Approvals](http://127.0.0.1:5173/#/approvals).
+   Select the pending email and expand **Technical details and integrity evidence**.
+   Match **Approval** to the printed approval ID and review the mock message to
+   `customer@example.com`. Choose **Approve exact proposal** within two
+   minutes.
+3. Check the terminal for the mock result and the blocked
+   `dangerous.delete_customer` call. In [Audit](http://127.0.0.1:5173/#/audit),
+   look for one grant consumption for the email and none for the deletion.
+
+No provider account or model is required. Stop the gateway and console with
+Ctrl+C when finished.
+
+## Register with a host
+
+For the same demo, keep the first two terminals running and print commands
+for Codex, Claude Code and generic stdio hosts using your checkout's paths.
+
+```bash
+corepack pnpm demo:mcp:hosts
+```
+
+Review the output before registering anything. Remove direct entries for
+the downstream server and check for equivalent shell, network or native
+tools. Those paths can bypass the wrapper. See the
+[host examples](https://github.com/ActionProxy/actionproxy/tree/main/examples/mcp-hosts).
+
+## Config
+
+For your own project, put `actionproxy.mcp.yaml` alongside a reviewed
+stdio server. This example assumes that `server.mjs` already exists and
+accepts newline-delimited messages.
+
+```yaml
+actionproxy:
+  baseUrl: http://127.0.0.1:8787
+  agentId: support-tools
+  approvalPollIntervalMs: 1000
+  approvalTimeoutMs: 120000
+  requestTimeoutMs: 30000
+
+servers:
+  support:
+    command: node
+    args: ["./server.mjs"]
+    stdioFraming: newline
+    requestTimeoutMs: 30000
+```
+
+- **Working directory.** Child paths resolve from the configuration
+  directory by default. Set `servers.support.cwd` to change it.
+- **Framing.** The source wrapper uses the host's first message to select
+  newline or legacy framing. Each child defaults to `content-length`, as
+  used by the bundled mock. Set `stdioFraming: newline` for each standard
+  stdio child. Changing this setting cannot fix a host-side mismatch.
+- **Policy.** Edit the gateway's policy to decide which tools require
+  review. The optional `policies` mapping in the wrapper documents intent
+  only. Verify the actual rule and attempt history in the gateway.
+- **Endpoint.** `ACTIONPROXY_BASE_URL` overrides `actionproxy.baseUrl`.
+  Check the resolved destination before supplying any credential.
+
+### Check configuration before discovery
+
+From the source checkout after building, inspect the bundled configuration.
+Substitute the full path to your own file to check your project.
+
+```bash
+node packages/mcp-wrapper/dist/index.js doctor \
+  --config examples/mcp-demo/actionproxy.mcp.yaml --json
+```
+
+Static doctor starts no child. **Discovery runs every configured command
+with your OS privileges.** A child can act at startup. Review the commands
+and isolate the processes before opting in.
+
+```bash
+node packages/mcp-wrapper/dist/index.js doctor \
+  --config examples/mcp-demo/actionproxy.mcp.yaml --discover --json
+```
+
+Discovery sends `initialize` and `tools/list`, then closes each process.
+For the mock, expect `verified` and exactly three tools. Neither mode
+contacts the gateway or sends `tools/call`. Inspect `unverified` in the
+`actionproxy.tool-plane-report.v1` report. Doctor cannot inspect host
+registration, enforce policy or establish that the host has no bypass.
+
+## Install in another project
+
+### Source-tarball fallback
+
+For newline-delimited hosts, pack from the ActionProxy checkout after the
+frozen install. Packing builds the wrapper.
+
+```bash
+corepack pnpm --filter @actionproxy/mcp-wrapper pack \
+  --out actionproxy-mcp-wrapper-0.1.1.tgz
+```
+
+From your application directory, install the archive using its actual path.
+Record the source revision and digest. The version alone cannot distinguish
+this build from the npm release.
+
+```bash
+npm install /absolute/path/to/actionproxy/actionproxy-mcp-wrapper-0.1.1.tgz
+```
+
+### Released wrapper for legacy hosts
+
+Only use this alternative for a host supporting `Content-Length` framing.
+Check the exact package, repository, integrity and provenance first.
+If the lookup fails, investigate the registry and package name.
 
 ```bash
 npm view @actionproxy/mcp-wrapper@0.1.1 version dist.integrity repository.url dist.attestations
-npm install --save-exact @actionproxy/mcp-wrapper@0.1.1
 ```
-
-If the exact registry lookup does not succeed, the release is not available
-yet. Do not substitute an unscoped or similarly named package. Use the reviewed
-source-tarball fallback below.
-
-Register only `actionproxy-mcp` in the MCP host. Do not also register the
-downstream server directly; that would create an ungoverned bypass around
-ActionProxy policy, approval, grants, and audit.
-
-Start the separate ActionProxy gateway, create `actionproxy.mcp.yaml`, and run
-a static configuration check:
-
-```bash
-npm exec -- actionproxy-mcp doctor --config actionproxy.mcp.yaml
-npm exec -- actionproxy-mcp doctor --config actionproxy.mcp.yaml --json
-```
-
-Static doctor starts no downstream process and does not prove policy or
-execution. After reviewing every configured child command, add `--discover` to
-perform bounded MCP initialization and `tools/list`.
-
-## Register an npm-installed wrapper
-
-Install the exact version in a stable project directory, then point the MCP
-host at the installed executable. Do not register the downstream MCP server
-separately.
 
 ```bash
 npm install --save-exact @actionproxy/mcp-wrapper@0.1.1
-node /absolute/path/to/project/node_modules/@actionproxy/mcp-wrapper/dist/index.js doctor --config /absolute/path/to/project/actionproxy.mcp.yaml
 ```
 
-Use absolute paths because MCP hosts may start outside the project directory.
-Use forward-slash absolute paths on Windows as well.
+### Register an npm-installed wrapper
 
-Codex CLI:
+With either installation, run the static check from your application root.
 
 ```bash
-codex mcp add actionproxy -- node /absolute/path/to/project/node_modules/@actionproxy/mcp-wrapper/dist/index.js wrap --config /absolute/path/to/project/actionproxy.mcp.yaml
+node node_modules/@actionproxy/mcp-wrapper/dist/index.js doctor \
+  --config actionproxy.mcp.yaml --json
 ```
 
-Claude Code CLI:
-
-```bash
-claude mcp add --transport stdio actionproxy -- node /absolute/path/to/project/node_modules/@actionproxy/mcp-wrapper/dist/index.js wrap --config /absolute/path/to/project/actionproxy.mcp.yaml
-```
-
-Generic stdio configuration:
+Then configure your host using absolute paths. It can start in a different
+directory. Use forward slashes on Windows.
 
 ```json
 {
@@ -75,189 +193,70 @@ Generic stdio configuration:
 }
 ```
 
-See the [adoption guide](https://github.com/ActionProxy/actionproxy/blob/v0.1.1/docs/ADOPTING.md),
-[wrapper schema](https://actionproxy.com/schemas/actionproxy.mcp-wrapper.v1.schema.json),
-and [host configurations](https://github.com/ActionProxy/actionproxy/tree/v0.1.1/examples/mcp-hosts).
+## Credentials and cancellation
 
-## Source-tarball fallback
+For an authenticated gateway, set `actionproxy.bearerTokenEnv` to the **name**
+of a protected environment variable. Give the wrapper service account
+`tool_call:submit`, `tool_call:read` and `execution_grant:consume`. Keep
+approval authority separate. Inline `token`, `bearerToken` and `apiKey`
+entries are rejected.
 
-To evaluate from a reviewed ActionProxy checkout or pin its exact local
-artifact, create and install a tarball:
+Children inherit a limited OS environment plus explicit `env` entries.
+Use `envPassthrough` for selected existing variables by name. A missing
+variable fails startup. The gateway bearer variable is excluded even with
+different casing. Child stderr is drained without copying raw text into
+ordinary wrapper logs. Run trusted children under restricted accounts.
 
-```bash
-corepack pnpm install --frozen-lockfile
-mkdir -p /absolute/path/to/your-app/vendor
-corepack pnpm --filter @actionproxy/mcp-wrapper pack \
-  --out /absolute/path/to/your-app/vendor/actionproxy-mcp-wrapper-0.1.1.tgz
-cd /absolute/path/to/your-app
-corepack pnpm add ./vendor/actionproxy-mcp-wrapper-0.1.1.tgz
-corepack pnpm exec actionproxy-mcp wrap --config actionproxy.mcp.yaml
-```
-
-The wrapper is a local stdio MCP server. A host connects to `actionproxy-mcp`, the wrapper reads tools from configured downstream MCP servers, and each `tools/call` is first submitted to ActionProxy. ActionProxy authorizes the call; the downstream MCP server still owns the real tool implementation and credentials.
-
-## CLI from the source checkout
-
-After building the wrapper in the ActionProxy checkout, invoke its generated
-entry point directly:
-
-```bash
-./packages/mcp-wrapper/dist/index.js wrap --config actionproxy.mcp.yaml
-```
-
-Inspect the configured tool plane without starting a downstream process or
-contacting ActionProxy:
-
-```bash
-./packages/mcp-wrapper/dist/index.js doctor --config actionproxy.mcp.yaml
-./packages/mcp-wrapper/dist/index.js doctor --config actionproxy.mcp.yaml --json
-```
-
-Opt in to bounded downstream discovery when you are ready to run the configured
-commands. Discovery performs MCP `initialize` and one `tools/list`, then closes
-each process. It never calls a tool and still does not contact ActionProxy:
-
-```bash
-./packages/mcp-wrapper/dist/index.js doctor --config actionproxy.mcp.yaml --discover
-```
-
-`--discover` is protocol-read-only, not process-safe: it executes each
-configured child command with its configured OS privileges. Child startup is
-not sandboxed, and a malicious process can act during initialization without a
-`tools/call`. Run discovery only for reviewed configurations in an isolated
-environment appropriate to those commands.
-
-Doctor output uses `actionproxy.tool-plane-report.v1` with
-`coverage: configured_mcp_wrapper`. Its explicit `unverified` list distinguishes
-configuration inspection from endpoint, host-registration, policy, approval,
-execution, and audit verification.
-
-The report does not verify agent-host configuration, host-native or provider-
-hosted tools, direct network or shell access, unmediated credentials,
-conversation identity, ActionProxy server policy, or prompt-injection
-resistance. Registering only this wrapper in the MCP host is an operator
-responsibility; doctor cannot inspect or disable alternate host capabilities.
-
-## Config
-
-```yaml
-actionproxy:
-  baseUrl: http://localhost:8787
-  bearerTokenEnv: ACTIONPROXY_MCP_BEARER_TOKEN
-  requestedBy: mcp-host@example.com
-  agentId: actionproxy-mcp-wrapper
-  approvalPollIntervalMs: 1000
-  approvalTimeoutMs: 120000
-  cancelPendingOnAbort: false
-  requestTimeoutMs: 30000
-
-servers:
-  demo:
-    command: node
-    args: ["./examples/mcp-demo/server.mjs"]
-    envPassthrough: [DOWNSTREAM_CREDENTIAL_REFERENCE]
-    requestTimeoutMs: 30000
-
-policies:
-  gmail.send_email:
-    approval: required
-```
-
-`policies` is documented intent for the wrapper config. Policy enforcement still happens in the ActionProxy server YAML policy.
-
-`bearerTokenEnv` is an environment-variable name, never a token value. For an
-authenticated deployment, create a wrapper service account with only
-`tool_call:submit`, `tool_call:read`, and `execution_grant:consume`, then start
-the wrapper with that variable set. Inline `token`, `bearerToken`, and `apiKey`
-config values are rejected.
-
-`cancelPendingOnAbort` defaults to `false` for compatibility. When enabled for
-an interactive adapter such as the bundled ChatGPT demo, an expired approval
-wait or an upstream MCP cancellation asks ActionProxy to cancel the proposal
-while it is still pending. The wrapper never resumes downstream dispatch after
-that upstream request has ended; if a human decision wins the race, the
-recorded server decision remains authoritative.
-
-The wrapper passes only a small operating-system environment allowlist and
-explicit `servers.<name>.env` entries to a downstream process. Existing parent
-variables must be named individually under `envPassthrough`; only their names,
-not values, enter YAML, and startup fails when a named variable is absent. The
-ActionProxy bearer variable is always removed and cannot be passed through,
-even with different casing. Raw child stderr is drained rather than copied into
-ordinary wrapper logs.
+`cancelPendingOnAbort` defaults to `false`. If enabled, a cancelled request
+or expired approval wait asks the gateway to cancel the pending proposal.
+The cancellation endpoint requires `approval:reject`. Without that scope,
+or if a reviewer wins the race, inspect the authoritative gateway state.
+An abandoned approval wait does not resume dispatch. Cancelling a request
+after forwarding it cannot guarantee that the child stopped. Check the
+downstream record before any retry. Closing host stdin in this source build
+cancels active requests and closes downstream processes.
 
 ## Behavior
 
-- `tools/list` returns the downstream tools.
-- `tools/call` submits the tool name and arguments to the trusted
-  `POST /v1/mcp/tool-calls` adapter boundary.
-- Allowed calls receive an execution grant, the wrapper consumes it, then forwards to the downstream MCP server.
-- Approval-required calls wait until ActionProxy approval completes, consume the final execution grant, then forward downstream.
-- Blocked or rejected calls return an MCP error result and do not call downstream.
+A `tools/call` goes to `POST /v1/mcp/tool-calls` for policy evaluation.
+Blocked and rejected requests return an MCP error. Pending requests wait.
+The wrapper forwards the final arguments only after successful consumption
+of the exact grant. It reports the outcome before releasing a result.
 
-Every submission carries a stable, random wrapper-session UUID in
-`X-ActionProxy-MCP-Session-Id`. Valid downstream results that will be returned
-to the model are reported before release with bounded
-`actionproxy.result-delivery.v1` evidence: a model-visible flag, canonical JSON
-SHA-256 hash, and canonical byte count. This also applies to valid MCP
-`isError: true` results. If outcome reporting fails, the result is withheld.
-Transport exceptions have no trusted model-visible result and return only a
-static wrapper message; child-provided exception text is not copied into the
-host response.
+**If the result is missing, inspect the attempt before retrying.** A timeout
+after dispatch is reported as `timed_out`. A disconnect, malformed result or
+other ambiguous transport failure can produce `unknown_outcome`. Failed
+reporting withholds the result even when the tool already ran. Compare
+gateway and downstream records. The wrapper never retries those effects
+automatically.
 
-The server derives an opaque influence scope from the UUID plus authenticated
-workspace, principal, adapter, protocol, and transport state. The raw UUID is
-not persisted or returned. Administrator-reviewed `resultSource` policy labels
-classify model-visible output before release; later `influence` rules can only
-preserve, require approval, or deny relative to base policy. Integrity is
-adapter provenance, not content safety or instruction authority. A generic web
-tool is `public_untrusted`, and no hostname or vendor is automatically trusted.
-`instructionAuthority: none` is ActionProxy policy/exposure/audit evidence, not
-a mutation of the child result. The valid child payload, including `_meta`, is
-opaque and unchanged; child assertions cannot grant authority or authorize a
-later action.
-One wrapper process may span conversations, and restarting it does not prove
-the model cleared persistent memory.
+### Session and result evidence
 
-When enabling influence on an existing installation, start a fresh wrapper
-process and clear prior agent context where the host permits it. Reads released
-before opt-in were not classified or recorded, so the new scope can isolate
-future enforcement but cannot retroactively account for earlier content.
+- The wrapper derives the `Idempotency-Key` from a random transport-session
+  nonce and typed JSON-RPC request ID. Numeric `1` and string `"1"` differ.
+  Changed arguments with the same ID can conflict. Notifications without
+  IDs cannot dispatch. Restarting loses session deduplication.
+- The wrapper sends a random process UUID in `X-ActionProxy-MCP-Session-Id`.
+  The gateway derives an opaque scope from it and trusted adapter, transport,
+  principal and workspace context. A process can span conversations.
+- For results passed to the model, including valid `isError: true` results,
+  `actionproxy.result-delivery.v1` records a visibility flag, canonical
+  SHA-256 hash and byte count. Transport exceptions return a static message
+  without raw child exception text.
+- Administrator-reviewed `resultSource` labels describe provenance.
+  `influence` rules can preserve or tighten later decisions. Content and
+  `_meta` cannot grant authority. `instructionAuthority: none` records a
+  policy fact without rewriting the child payload or detecting injections.
+- Start a fresh wrapper and clear prior agent context where possible when
+  enabling influence rules. Earlier reads are outside the new scope.
+  Restarting a wrapper cannot clear model memory.
 
-The wrapper sets `metadata.actionproxyExecution = "external"` so ActionProxy authorizes the call but does not require a gateway-side tool implementation for arbitrary downstream MCP tools.
-If ActionProxy does not return a valid grant, or if grant consumption fails, the wrapper fails closed and does not call the downstream tool.
+## Support and security
 
-Each stdio process creates a random transport-session nonce. A typed JSON-RPC
-request id and that nonce deterministically produce the `Idempotency-Key`: a
-repeated numeric id is stable, numeric `1` differs from string `"1"`, and a
-same-id changed payload reaches ActionProxy's conflict check. `tools/call`
-notifications without an id are ignored and cannot create a side effect.
+[Adoption guide](https://github.com/ActionProxy/actionproxy/blob/main/docs/ADOPTING.md)
+· [Release schema](https://actionproxy.com/schemas/actionproxy.mcp-wrapper.v1.schema.json)
+· [GitHub Issues](https://github.com/ActionProxy/actionproxy/issues)
 
-HTTP responses, stdio frames, newline buffers, discovered tool counts/schemas,
-and tool results have conservative size limits. ActionProxy and downstream MCP
-requests have timeouts. A downstream timeout after one-time grant consumption
-is reported as `timed_out`; a disconnect, unconfirmed cancellation, malformed
-output, or other transport ambiguity is `unknown_outcome`. Neither state is
-retried automatically. Stdio idempotency is scoped to the running wrapper
-session; process restart is not presented as safe recovery for an unknown
-outcome.
-
-## Scope
-
-This package implements a bounded stdio JSON-RPC wrapper. The authenticated
-ActionProxy server remains authoritative for tenant, actor, source protocol,
-policy, approvals, execution attempts, and executor authorization. The wrapper
-does not add a connector marketplace, identity provider, approval authority,
-or retry/recovery engine.
-
-It is also not a prompt-injection detector, content scanner, model gateway, or
-proof that the host cannot bypass the wrapper.
-
-## Support and Security
-
-For usage questions and confirmed non-sensitive defects, use
-[GitHub Issues](https://github.com/ActionProxy/actionproxy/issues). For a
-suspected vulnerability, follow the
-[ActionProxy security policy](https://github.com/ActionProxy/actionproxy/security/policy)
-and do not disclose credentials, exploit details, or other sensitive evidence
-in a public issue.
+Report suspected vulnerabilities through the
+[security policy](https://github.com/ActionProxy/actionproxy/security/policy).
+Keep credentials and sensitive evidence out of public issues.
