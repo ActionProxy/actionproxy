@@ -219,6 +219,24 @@ describe('IntegrationConfigService', () => {
     expect(fs.existsSync(path.join(config.dataDir, 'actionproxy.mcp.yaml'))).toBe(false);
   });
 
+  it('refuses to overwrite a shared profile file and preserves its contents', () => {
+    const config = baseConfig();
+    const service = new IntegrationConfigService(config);
+    const profile = {
+      id: 'team',
+      actionproxy: { baseUrl: 'http://127.0.0.1:8787' },
+      server: { command: 'node', name: 'demo' },
+    };
+    const directory = path.join(config.dataDir, 'mcp', profile.id);
+    fs.mkdirSync(directory, { recursive: true });
+    const other = path.join(config.dataDir, 'existing.txt');
+    fs.writeFileSync(other, 'keep');
+    fs.linkSync(other, path.join(directory, 'actionproxy.mcp.yaml'));
+    expect(() => service.saveMcpProfile(profile)).toThrow('Invalid MCP profile file');
+    expect(fs.readFileSync(other, 'utf8')).toBe('keep');
+    expect(service.getMcpProfile(profile.id)).toBeUndefined();
+  });
+
   it('strips only trailing slashes from callback bases', () => {
     const service = createService();
     const base = 'https://example.test' + '/'.repeat(4096) + 'gateway';

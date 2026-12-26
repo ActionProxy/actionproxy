@@ -268,7 +268,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/integrations/integration-config.test.ts",
-      "sha256": "27d8a5d235dcefacb244869da7eabfca26592d0b0e15792ee8e787f60b4bd10b"
+      "sha256": "88318b5755150dbdd88c36ddd6b3ecb7e222d147afe6927e59847242b4e9d661"
     },
     {
       "mode": "100644",
@@ -643,7 +643,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/security/enterprise-security.test.ts",
-      "sha256": "baa578921c4fc05fe1778171f929c3470b8279bfb1fc021242fc8ce2f3c27ab7"
+      "sha256": "71bbcb3d4ccd479642d02bd2b16aacd29b0a2b3dae7f62d84fbd7a1de410a187"
     },
     {
       "mode": "100644",
@@ -673,7 +673,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/security/integration-config.ts",
-      "sha256": "0c3b596d7f20a54f323322a09b84c3230d718cf49a699503db4e7ab485c59ae6"
+      "sha256": "bbfb9d34ba5421fc5d6121c023bb8ed4ad4ded6cc919ae9f5285dd94d7e7a4d6"
     },
     {
       "mode": "100644",

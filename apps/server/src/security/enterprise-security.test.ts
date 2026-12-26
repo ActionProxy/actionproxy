@@ -331,6 +331,19 @@ describe('enterprise security controls', () => {
     expect(third.statusCode).toBe(429);
   });
 
+  it('limits policy reads and audit verification before authentication or expensive work', async () => {
+    app = await makeApp({ authMode: 'api_key', rateLimit: { max: 2, windowMs: 60_000 } });
+    for (const url of ['/v1/policy', '/v1/audit/verify']) {
+      const unauthenticated = await app.inject({ method: 'GET', url });
+      expect(unauthenticated.statusCode).toBe(401);
+      const authorized = await app.inject({ method: 'GET', url, headers: bootstrapHeaders() });
+      expect(authorized.statusCode).toBe(200);
+      const limited = await app.inject({ method: 'GET', url, headers: bootstrapHeaders() });
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json()).toMatchObject({ error: 'rate_limited' });
+    }
+  });
+
   it('enforces approver groups and separation of duties', async () => {
     const policyPath = writePolicy({
       'gmail.send_email': [

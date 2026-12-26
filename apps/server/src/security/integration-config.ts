@@ -9,7 +9,9 @@ export function isMcpProfileId(value: unknown): value is string {
 
 export function mcpProfileYamlPath(root: string, id: string): string {
   if (!isMcpProfileId(id)) throw new Error('Invalid MCP profile ID.');
-  const directory = path.resolve(root, id);
+  const segment = path.basename(id);
+  if (segment !== id) throw new Error('Invalid MCP profile ID.');
+  const directory = path.resolve(root, segment);
   if (path.dirname(directory) !== path.resolve(root)) throw new Error('Invalid MCP profile directory.');
   return path.join(directory, 'actionproxy.mcp.yaml');
 }
@@ -22,9 +24,14 @@ export function writeMcpProfileYaml(root: string, id: string, yaml: string): voi
       path.dirname(fs.realpathSync(directory)) !== fs.realpathSync(root)) {
     throw new Error('Invalid MCP profile directory.');
   }
-  const { O_CREAT, O_WRONLY, O_TRUNC, O_NOFOLLOW } = fs.constants;
-  const file = fs.openSync(target, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0o600);
+  // Inspect the open file before any truncation. Refuse links and special files.
+  const { O_CREAT, O_WRONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+  const file = fs.openSync(target, O_CREAT | O_WRONLY | O_NONBLOCK | O_NOFOLLOW, 0o600);
   try {
+    const stat = fs.fstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error('Invalid MCP profile file.');
+    fs.fchmodSync(file, 0o600);
+    fs.ftruncateSync(file, 0);
     fs.writeFileSync(file, yaml, 'utf8');
   } finally {
     fs.closeSync(file);
