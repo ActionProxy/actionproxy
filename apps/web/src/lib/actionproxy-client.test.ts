@@ -3,7 +3,10 @@ import {
   actionProxyApiTokenStorageKey,
   clearApiToken,
   currentApiToken,
+  downloadAudit,
   fetchAuditVerification,
+  fetchAuthorizedActions,
+  fetchDashboardData,
   fetchQuickstartStatus,
   saveApiToken,
   simulatePolicy,
@@ -14,11 +17,82 @@ afterEach(() => {
   delete (import.meta.env as Record<string, string | undefined>)
     .VITE_ACTIONPROXY_API_TOKEN;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
 
 describe("ActionProxy web client auth", () => {
+  it("keeps older waiting runner grants visible without duplicating recent ones", async () => {
+    const recent = Array.from({length:100},(_,index)=>({ grant: { id: String(index) },status:"completed" }));
+    recent[0]!.status = "waiting";
+    vi.stubGlobal("fetch", vi.fn(async (url:string) => Response.json({
+      authorizedActions: url.endsWith("status=waiting") ?
+        [recent[0], {grant:{id:"older"},status:"waiting"}] : recent,
+    })));
+    const results = await fetchAuthorizedActions();
+    expect(results).toHaveLength(101);
+    expect(results.slice(0,2).map((entry)=>entry.grant.id)).toEqual(["0","older"]);
+  });
+  it("keeps approval data and the policy revision when a scoped token cannot read audit", async () => {
+    const revision = `"${"1".repeat(64)}"`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.startsWith("/v1/audit")) {
+          return Response.json(
+            { message: "Missing required scope: audit:read" },
+            { status: 403 },
+          );
+        }
+        if (url === "/v1/policy") {
+          return Response.json(
+            { default: { approval: "required" }, tools: {}, version: 1 },
+            { headers: { etag: revision } },
+          );
+        }
+        return Response.json({
+          approvals: [{ id: "pending" }],
+          toolCalls: [],
+          authorizedActions: [],
+        });
+      }),
+    );
+    expect(await fetchDashboardData()).toMatchObject({
+      pendingApprovals: [{ id: "pending" }],
+      policyRevision: revision,
+      auditEvents: [],
+      restrictedSections: ["audit"],
+    });
+  });
+
+  it.each(["json", "siem"] as const)(
+    "downloads the %s audit through an authenticated request",
+    async (format) => {
+      saveApiToken("apx_browser_token");
+      const fetchMock = vi.fn(async () => new Response("{}"));
+      vi.stubGlobal("fetch", fetchMock);
+      const revokeObjectURL = vi.fn();
+      vi.stubGlobal("URL", {
+        createObjectURL: () => "blob:test",
+        revokeObjectURL,
+      });
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => {});
+      await downloadAudit(format);
+      expect(fetchMock).toHaveBeenCalledWith(
+        `/v1/audit/export?format=${format}`,
+        {
+          headers: { authorization: "Bearer apx_browser_token" },
+        },
+      );
+      expect(click).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() =>
+        expect(revokeObjectURL).toHaveBeenCalledWith("blob:test"),
+      );
+    },
+  );
   it("keeps and clears a browser API token only for the current tab session", () => {
     saveApiToken("  apx_browser_token  ");
 
@@ -112,11 +186,12 @@ describe("ActionProxy web client auth", () => {
 
   it("loads audit verification through the authenticated JSON client", async () => {
     saveApiToken("apx_browser_token");
-    const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ checked: 12, errors: [], valid: true }), {
-        headers: { "content-type": "application/json" },
-        status: 200,
-      }),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ checked: 12, errors: [], valid: true }), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -139,10 +214,10 @@ describe("ActionProxy web client auth", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify(quickstartStatus(sessionId)),
-          { headers: { "content-type": "application/json" }, status: 200 },
-        ),
+        new Response(JSON.stringify(quickstartStatus(sessionId)), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        }),
       )
       .mockResolvedValueOnce(new Response("", { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);

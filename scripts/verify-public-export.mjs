@@ -635,73 +635,78 @@ const reviewedRegistryNarrativeInventory = [
     1,
   ],
   [
-    "README.md",
-    "039404ad4b3eab148ee6f086f1352eba25746f53be5d2cbb9b693b543ec11d9a",
+    "CHANGELOG.md",
+    "8c91220676bb21e252f7ce3434f94947ffa2814200bf1addaedcb0006e0fd72f",
+    1,
+  ],
+  [
+    "CHANGELOG.md",
+    "e0417abf49f32eeffd31cc6363a7b5108e414bbc2146c09cdd489754ec8c3cf3",
+    1,
+  ],
+  [
+    "CHANGELOG.md",
+    "c1a2855f5d7fee3020534c4107a12155b0c4a966ede0b92ec51bc49ea3ea8b18",
+    1,
+  ],
+  [
+    "CHANGELOG.md",
+    "11f56d800e768b85aa04eac05c71cfdb0dc9536280615ed71927fdfba0c38caa",
     1,
   ],
   [
     "README.md",
-    "cfab7f673beea1e8bf89df4773e7c9240296618d76c15adcc1471da066c57302",
+    "aa21d7f102c3e50508efefdd311b12e25825b6c9e0ad72f81ee380b310f1f549",
     1,
   ],
   [
     "README.md",
-    "fcf6bb2112b0f2ca20f8a391bf60728bb95b992f4746c4216258ffff39ebb135",
+    "999a9f13883919e69ded03c4261f212c2866dd749398f146f2ae54997335e2dc",
     1,
   ],
   [
-    "README.md",
-    "ef2c70060651114603a2793e3a603ecd867088d77e4ff0ef394cf7bc0f1c143b",
+    "SECURITY.md",
+    "d6e1e12a825c7e93af3eeb62cb9f85731248b72f71d230446279b803490623b6",
     1,
   ],
   [
-    "README.md",
-    "b3ff502d4fe0601372de05b7ab251ec0fb50a4422f6eab19ecb2a48329c6d72a",
-    1,
-  ],
-  [
-    "README.md",
-    "e3c9634ed1393f66d32a665c3b630ad5e2c0597c3a905f841f890ebb98473658",
+    "SUPPORT.md",
+    "99acb6aea8a84be626bfb6cc6fe12fa3624b86b90cf545005cd37d0917711930",
     1,
   ],
   [
     "docs/ADOPTING.md",
-    "3317ff7a147ac3eb537afd7a952e96e985eeb1d84c29bb77a46c02204778ec76",
+    "9fce42fc2010dab5c7ad70c4e61435f85bcfa0d48e365fbaa5b2f8940c87cf28",
     1,
   ],
   [
     "docs/ADOPTING.md",
-    "c37c79c05b56409c1556d1e9bee77e102806c6480fd4944057f78838a75d8f57",
+    "d7e142959bbf3e65fc1f15ef5db45c075c7766890fbc50e57fa35225b44af25c",
     1,
   ],
   [
     "docs/ADOPTING.md",
-    "b8ae5fbb5801e819b64f096b706eb37f6e335044ba6b2e3920334a8f02333473",
-    1,
-  ],
-  [
-    "docs/ADOPTING.md",
-    "80b205d3ccd3c1f1cb05bdf8778329a663668fc1fbf019d2a93ea19906deac20",
-    1,
-  ],
-  [
-    "docs/ADOPTING.md",
-    "45f99590a3e7f28cf5fd5f86da56ac670212ed0a2c65b49b088daed9ab2a77b3",
+    "f5503a765122f87046b5fd96c60dc80fac6a2db6c7bbf68bf26a6b65b8f85171",
     1,
   ],
   [
     "docs/COMMUNITY_CAPABILITIES.md",
-    "43e1d6b0569f1bdc85f78d00ee6b444ca5f26d8e55dbd3c1ec9d75365933c370",
-    1,
-  ],
-  [
-    "docs/COMMUNITY_CAPABILITIES.md",
-    "1d672a37539f7b12f01116e30f40d7c5ad8ab3b07e17066dcbbd5a6f7f3cadfa",
+    "72153d71b490e20e0687cd499b8f660e5e119bc8ddfca38a27f1d8414e9c5d39",
     1,
   ],
   [
     "docs/EXTERNAL_RUNNERS_MCP.md",
-    "b928cca5f81769622fbcdeb3c7bdc3dedf1892eabec5ab4900fee7604ad5bd6c",
+    "49e093d833a1f5287fc04d1d2d6418cd287f9f434379942dde60b59802532d6f",
+    1,
+  ],
+  [
+    "docs/EXTERNAL_RUNNERS_MCP.md",
+    "df7549699929213b22045e1c587fac814333985fdc5aa73c2a2abc589be6d8a9",
+    1,
+  ],
+  [
+    "docs/EXTERNAL_RUNNERS_MCP.md",
+    "37bdbd8244dced9c38c3c6eec5b766b7c45f1d6a387e0757bbe5aa57ba67ad1f",
     1,
   ],
   [
@@ -730,44 +735,39 @@ const reviewedRegistryNarrativeInventory = [
     1,
   ],
   [
-    "CHANGELOG.md",
-    "8c91220676bb21e252f7ce3434f94947ffa2814200bf1addaedcb0006e0fd72f",
+    "docs/TROUBLESHOOTING.md",
+    "51006f76a67aaeed724d319b7073736a10a4cb599b9b9ba2ede080869cc50c93",
     1,
   ],
   [
-    "CHANGELOG.md",
-    "e0417abf49f32eeffd31cc6363a7b5108e414bbc2146c09cdd489754ec8c3cf3",
+    "examples/external-runner/approved-file/README.md",
+    "601ef604374366aab39b6cffcd32e97e10a9a45929a630720cda40f0ef0f89e9",
     1,
   ],
   [
-    "CHANGELOG.md",
-    "c1a2855f5d7fee3020534c4107a12155b0c4a966ede0b92ec51bc49ea3ea8b18",
+    "packages/mcp-wrapper/README.md",
+    "9022d258f01135d776c3025ac57746d229d77de1948a57c02223d7d665685128",
     1,
   ],
   [
-    "CHANGELOG.md",
-    "11f56d800e768b85aa04eac05c71cfdb0dc9536280615ed71927fdfba0c38caa",
+    "packages/mcp-wrapper/README.md",
+    "50ed1157c48a178640106ebd15b9fef44eec72daf6ffbe63bdf18a657f47e295",
+    1,
+  ],
+  [
+    "packages/mcp-wrapper/README.md",
+    "bc45ca9f4f2d12d1ad43a0e6720362149ce75167769d48c807f411a9ba357338",
     1,
   ],
   [
     "packages/sdk-js/README.md",
-    "71bbde949e333d09e1cdca6d028dec586287c60f235d115c04a2d2c317b3f34e",
-    1,
-  ],
-  [
-    "packages/mcp-wrapper/README.md",
-    "71bbde949e333d09e1cdca6d028dec586287c60f235d115c04a2d2c317b3f34e",
-    1,
-  ],
-  [
-    "packages/mcp-wrapper/README.md",
-    "4041f018ec60af8c6419e5e10db147b95b8ce5a8ffe3dc44a381afea098804ec",
+    "97f5b3388f78384536f33cf6ad20f099fe42fb2106f2a14bdd50ca8c0e389af3",
     1,
   ],
 ];
 
-// Dynamic shell examples are also fail-closed. The Community export contains
-// only these two reviewed operational commands; new variable/substitution
+// Dynamic shell examples are also fail-closed. These reviewed operational
+// commands include the local curl and file demos. New variable/substitution
 // syntax must be reviewed and digest-bound instead of relying on partial shell
 // interpretation. A single source-bound local .tgz install remains a
 // structural fallback allowance below.
@@ -780,6 +780,61 @@ const reviewedDynamicShellUnitInventory = [
   [
     "docs/CHATGPT_MCP.md",
     "a118d2de757f394cfd2786e41917b435b629d0840bee59d8faeb674276556c7a",
+    1,
+  ],
+  [
+    "examples/external-runner/approved-file/README.md",
+    "4f9367db50751c2830f57cf9d23083a8df650b12bd63106e4e8884212a16e2cb",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "68f478dbb0d8247d091d8d64b34a29a2d6f95eb97e5e6a65923e915d90887615",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "c70ff70ba861196405197648003e628ff2f3086935e17dcdc6f7c69fd554b660",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "c15a3c7c13bf6d4e6b014c9c28d686da3a705797536c847f960858cc8015362d",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "c662d9c6fbf615cbc07b77925f713d2070ae79195b98ef105736fd1cf6581794",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "1fef8ccb7b01840cebf820fa60733496945797ce6293e0166428b37f8b3cacc4",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "c102c1da628c85a6241cb06a0e91abb69e79d59a9c350ba0d6c660765a3c62f3",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "5651565a7468c10c5bc710c7cbdbf6aedb047d9bfd4599a2694ffd13df872439",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "f46c63e4734b59fa57335e48b74e96d49f7aaad6108ee8cb85569005287c53de",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "23ac79616f26a0e7200a5e4ddec96f4c9c60ceeb858fa26afa9449b2dbc1abe7",
+    1,
+  ],
+  [
+    "examples/local-curl-demo/README.md",
+    "22d9ca08320b59f222946b0d4016029f4f3c6f32af969cd48bd4c90e12615eea",
     1,
   ],
 ];

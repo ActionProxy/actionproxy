@@ -380,6 +380,62 @@ test("community demo gates approval decisions and records audit evidence", async
   ).toBeVisible();
 });
 
+test("the local launcher keeps the completed proof through Audit and the file guide", async ({
+  page,
+}) => {
+  const sessionId = "823e4567-e89b-42d3-a456-426614174000";
+  const startedAt = new Date(Date.now() - 60_000).toISOString();
+  await page.route(`/v1/demo/quickstart/status/${sessionId}`, (route) =>
+    route.fulfill({
+      json: {
+        approvalTimeoutMs: 300_000,
+        checks: [
+          "node",
+          "docker_cli",
+          "docker_daemon",
+          "compose",
+          "gateway",
+          "storage",
+          "loopback",
+          "tool_discovery",
+        ].map((id) => ({ id, state: "pass" })),
+        journey: "local",
+        schemaVersion: "actionproxy.quickstart.v1",
+        sessionId,
+        setupStage: "gateway_ready",
+        startedAt,
+        updatedAt: startedAt,
+      },
+    }),
+  );
+  await page.goto(`/app#/demo?journey=local&session=${sessionId}`);
+  await expect(page.getByText("All 8 setup checks passed")).toBeVisible();
+  await expect(page.getByText("Docker Desktop", { exact: true })).toBeHidden();
+  const run = page.getByRole("button", { name: "Run guided proof" });
+  if ((page.viewportSize()?.width ?? 0) >= 1000) {
+    await expect(run).toBeInViewport({ ratio: 1 });
+  }
+  await run.click();
+  await page.getByRole("link", { name: "Review this approval" }).click();
+  await page.getByRole("button", { name: "Approve exact proposal" }).click();
+  await page.getByRole("link", { name: "Return now" }).click();
+  const completed = page.getByRole("heading", {
+    name: "Quickstart complete: audit chain verified",
+  });
+  await expect(completed).toBeVisible();
+  await page.getByRole("link", { name: "Inspect evidence" }).click();
+  await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
+  await page.getByRole("link", { name: /^Quickstart/ }).click();
+  await expect(completed).toBeVisible();
+  expect(page.url()).toContain(`session=${sessionId}`);
+  await page.getByRole("link", { name: "Write a file with approval" }).click();
+  await expect(page.locator(".first-real-tool pre").first()).toContainText(
+    new URL(page.url()).origin,
+  );
+  await page.getByRole("link", { name: "Back to Quickstart" }).click();
+  await expect(completed).toBeVisible();
+});
+
 test("deep-linked ChatGPT quickstart scopes progress to its live companion session", async ({
   page,
 }) => {
@@ -483,6 +539,139 @@ test("pending approval survives reload and can be rejected without an email effe
       .filter({ hasText: "Attempt unsafe customer deletion" }),
     "Blocked",
   );
+});
+
+test("switching approvals through the banner keeps the second mock email intact", async ({
+  page,
+}) => {
+  const created = new Set<string>();
+  try {
+    for (const recipient of ["alpha", "beta"]) {
+      const response = await page.request.post("/v1/tool-calls", {
+        data: {
+          agentId: "community-e2e",
+          requestedBy: "e2e@example.test",
+          toolName: "gmail.send_email",
+          reason: "Check two local mock proposals",
+          input: {
+            to: `${recipient}@example.test`,
+            subject: recipient,
+            body: `Body for ${recipient}`,
+          },
+        },
+      });
+      expect(response.ok()).toBeTruthy();
+      const record = await response.json();
+      expect(record.status).toBe("pending_approval");
+      created.add(record.approval.id);
+    }
+    const [target, initial] = (await fetchPendingApprovals(page)).filter(
+      (proposal) => created.has(proposal.id),
+    );
+    expect(target).toBeDefined();
+    expect(initial).toBeDefined();
+    await page.goto(`/app#/approvals/${initial!.id}`);
+    await expect(
+      page.getByRole("button", { name: "Approve exact proposal" }),
+    ).toBeEnabled();
+    await page.getByText("Technical details and integrity evidence").click();
+    await page
+      .getByLabel("Approved input JSON")
+      .fill('{"to":"unsaved@example.test"}');
+    await expect(
+      page.getByRole("button", { name: "Approve edited proposal" }),
+    ).toBeEnabled();
+    await page.getByRole("link", { name: "Review approval" }).click();
+    await expect(page).toHaveURL(new RegExp(`#/approvals/${target!.id}$`));
+    await expect(
+      page.getByText(String(target!.originalInput!.to), { exact: true }),
+    ).toBeVisible();
+    const posted = page.waitForRequest(
+      (request) =>
+        request.url().endsWith(`/v1/approvals/${target!.id}/approve`) &&
+        request.method() === "POST",
+    );
+    await page.getByRole("button", { name: "Approve exact proposal" }).click();
+    expect((await posted).postDataJSON().inputDecision).toEqual({
+      mode: "original",
+    });
+    await expect
+      .poll(async () => (await fetchToolCall(page, target!.toolCallId)).status)
+      .toBe("executed");
+    expect((await fetchToolCall(page, target!.toolCallId)).input).toEqual(
+      target!.originalInput,
+    );
+    expect((await fetchToolCall(page, initial!.toolCallId)).status).toBe(
+      "pending_approval",
+    );
+  } finally {
+    for (const pending of await fetchPendingApprovals(page)) {
+      if (created.has(pending.id)) {
+        await page.request.post(`/v1/approvals/${pending.id}/reject`, {
+          data: { rejectedBy: "e2e@example.test", reason: "Finish mock test" },
+        });
+      }
+    }
+  }
+});
+
+test("the policy editor blocks incomplete and superseded drafts and sends the loaded revision", async ({
+  page,
+}) => {
+  const response = await page.request.get("/v1/policy");
+  expect(response.ok()).toBeTruthy();
+  const policy = await response.json();
+  const etag = response.headers().etag!;
+  expect(etag).toMatch(/^"[0-9a-f]{64}"$/u);
+  let revision: string | null = null;
+  const writes: string[] = [];
+  // Simulate concurrent edits without writing to the gateway's policy file.
+  await page.route(/\/v1\/policy$/u, async (route) => {
+    if (route.request().method() === "PUT") {
+      writes.push(route.request().headers()["if-match"] ?? "missing");
+      await route.fulfill({
+        status: 412,
+        json: {
+          error: "policy_changed",
+          message: "The policy changed during save.",
+        },
+      });
+    } else if (revision) {
+      await route.fulfill({ headers: { etag: revision }, json: policy });
+    } else {
+      await route.fulfill({
+        status: 503,
+        json: { message: "Full policy unavailable" },
+      });
+    }
+  });
+  await page.goto("/app#/policy");
+  await expect(
+    page.getByText(/Editing is disabled until the full policy/),
+  ).toBeVisible();
+  const add = page.getByRole("button", { name: "Add rule" });
+  await expect(add).toBeDisabled();
+  revision = etag;
+  const refresh = page.getByRole("button", { name: "Refresh gateway data" });
+  await refresh.click();
+  await add.click();
+  await page.getByLabel("Tool pattern").fill("demo.read_note");
+  const save = page.getByRole("button", { name: "Save rule" });
+  await expect(save).toBeEnabled();
+  revision = `"${"0".repeat(64)}"`;
+  await refresh.click();
+  await expect(
+    page.getByText(/The policy changed or is unavailable/),
+  ).toBeVisible();
+  await expect(save).toBeDisabled();
+  expect(writes).toHaveLength(0);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await add.click();
+  await page.getByLabel("Tool pattern").fill("demo.review_note");
+  await save.click();
+  await expect(page.getByText("The policy changed during save.")).toBeVisible();
+  expect(writes).toEqual([revision]);
+  await expect(page.getByLabel("Tool pattern")).toHaveValue("demo.review_note");
 });
 
 test("API failure can be retried and empty gateway states stay actionable", async ({

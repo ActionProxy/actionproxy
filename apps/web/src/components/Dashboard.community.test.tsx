@@ -20,6 +20,44 @@ afterEach(() => {
 });
 
 describe("fixed Community dashboard", () => {
+  it("connects the demo to an actionable real-file recipe and existing adapters", () => {
+    window.location.hash = "#/connect";
+    render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
+    expect(
+      screen.getByRole("heading", { name: "Connect your first real tool" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Download the approved-file example" }),
+    ).toHaveAttribute(
+      "href",
+      "https://actionproxy.com/examples/approved-file.tar.gz",
+    );
+    expect(
+      screen.getByRole("link", { name: "SHA-256 checksum" }),
+    ).toHaveAttribute("href", "https://actionproxy.com/examples/approved-file.sha256");
+    expect(
+      screen.getByRole("link", { name: /JavaScript and HTTP adoption guide/ }),
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/ActionProxy/actionproxy/blob/main/docs/ADOPTING.md",
+    );
+    expect(
+      screen.getByText(/node approved-file.mjs --gateway/),
+    ).toHaveTextContent("npm ci --ignore-scripts");
+    expect(
+      screen.getByRole("link", { name: /Open Pending approvals/ }),
+    ).toHaveAttribute("href", "#/approvals");
+    expect(screen.getByRole("link", { name: /Open Audit/ })).toHaveAttribute(
+      "href",
+      "#/audit",
+    );
+    expect(
+      screen.getByRole("link", { name: /Connect an existing MCP server/ }),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining("/main/packages/mcp-wrapper/README.md"),
+    );
+  });
   it("exposes only the seven Community surfaces and a real not-found route", async () => {
     const { rerender } = render(
       <Dashboard data={data} loading={false} onRefresh={vi.fn()} />,
@@ -494,6 +532,77 @@ describe("fixed Community dashboard", () => {
       `/v1/demo/quickstart/status/${sessionId}`,
       expect.any(Object),
     );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("link", { name: "Inspect evidence" }));
+    await screen.findByRole("heading", { name: "Audit log" });
+    await user.click(screen.getByRole("link", { name: "Quickstart" }));
+    expect(await screen.findByText(`Session ${sessionId}`)).toBeInTheDocument();
+    expect(window.location.hash).toBe(
+      `#/demo?journey=local&session=${sessionId}`,
+    );
+  });
+
+  it("requires human approval evidence and rechecks it after returning from Audit", async () => {
+    const user = userEvent.setup();
+    const calls = [
+      oldTunnelCall("docs.search", "executed", "allow", 0),
+      oldTunnelCall("gmail.send_email", "executed", "allow", 1),
+      oldTunnelCall("dangerous.delete_customer", "blocked", "deny", 2),
+    ];
+    const steps = ["search-docs", "send-email", "delete-customer"];
+    const ids = calls.map((call, index) => {
+      call.metadata = {
+        demo: "customer-support-agent",
+        visualStep: steps[index],
+      };
+      return [steps[index], { toolCallId: call.id }];
+    });
+    window.localStorage.setItem(
+      "actionproxy.agentDemoRuns.v1",
+      JSON.stringify(Object.fromEntries(ids)),
+    );
+    window.location.hash = "#/demo";
+    const verify = vi.fn(async () =>
+      jsonResponse({ valid: true, checked: 8, errors: [] }),
+    );
+    vi.stubGlobal("fetch", verify);
+    const show = (auditEvents: DashboardData["auditEvents"]) => (
+      <Dashboard
+        data={{ ...data, toolCalls: calls, auditEvents }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />
+    );
+    const { rerender } = render(show([]));
+    expect(
+      screen.getByRole("button", { name: "Verify audit chain" }),
+    ).toBeDisabled();
+    expect(verify).not.toHaveBeenCalled();
+    calls[1]!.decision = "require_approval";
+    const evidence = [
+      ["policy.allow", "tool_call.executed"],
+      [
+        "policy.require_approval",
+        "approval.created",
+        "approval.approved",
+        "execution.attempt_dispatched",
+        "tool_call.executed",
+      ],
+      ["policy.deny"],
+    ].flatMap((events, index) =>
+      events.map((type) => auditEvent(type + index, type, calls[index]!.id)),
+    );
+    rerender(
+      show(evidence.filter((event) => event.type !== "approval.approved")),
+    );
+    expect(verify).not.toHaveBeenCalled();
+    rerender(show(evidence));
+    await screen.findByText("Quickstart complete: audit chain verified");
+    await user.click(screen.getByRole("link", { name: "Inspect evidence" }));
+    await screen.findByRole("heading", { name: "Audit log" });
+    await user.click(screen.getByRole("link", { name: "Quickstart" }));
+    await screen.findByText("Quickstart complete: audit chain verified");
+    expect(verify).toHaveBeenCalledTimes(2);
   });
 
   it("unlocks verified ChatGPT proof only after exact audit invariants pass", async () => {
@@ -827,6 +936,121 @@ describe("fixed Community dashboard", () => {
     );
   });
 
+  it("isolates drafts and review hashes when the banner opens a second pending approval", async () => {
+    const first = emailApprovalRecord();
+    const second = emailApprovalRecord();
+    second.approval.id = "second";
+    second.toolCall.id = second.approval.toolCallId = "second_call";
+    second.approval.originalInput.to = "second@example.com";
+    second.toolCall.input.to = "second@example.com";
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const record = String(input).includes("/second/") ? second : first;
+        if (init?.method === "POST") return jsonResponse(record);
+        return jsonResponse({
+          ...emailApprovalReview(record, "fresh"),
+          reviewHash: record.approval.id + "_hash",
+        });
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    window.location.hash = "#/approvals/approval_email";
+    render(
+      <Dashboard
+        data={{
+          ...data,
+          pendingApprovals: [second.approval, first.approval],
+          toolCalls: [second.toolCall, first.toolCall],
+        }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    await screen.findByText("approval_email_hash");
+    fireEvent.change(screen.getByLabelText("Approved input JSON"), {
+      target: { value: '{"to":"draft@example.com"}' },
+    });
+    await user.click(screen.getByRole("link", { name: "Review approval" }));
+    await screen.findByText("second_hash");
+    expect(screen.getByText("second@example.com")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Approve exact proposal" }),
+    );
+    const request = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(request?.[0]).toBe("/v1/approvals/second/approve");
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      inputDecision: { mode: "original" },
+      reviewHash: "second_hash",
+    });
+  });
+
+  it.each(["page_two", "[REDACTED]"])(
+    "never submits masked input as an edit (%s)",
+    async (value) => {
+      const record = emailApprovalRecord();
+      record.approval.originalInput.paginationToken = value;
+      const fetchMock = vi.fn(
+        async (_input: RequestInfo | URL, init?: RequestInit) =>
+          jsonResponse(
+            init?.method === "POST"
+              ? record
+              : emailApprovalReview(record, "fresh"),
+          ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      window.location.hash = "#/approvals/approval_email";
+      render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
+      await screen.findByText("hash_review");
+      expect(screen.getByLabelText("Approved input JSON")).toBeDisabled();
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Approve exact proposal" }));
+      const request = fetchMock.mock.calls.find(
+        ([, init]) => init?.method === "POST",
+      );
+      expect(JSON.parse(String(request?.[1]?.body)).inputDecision).toEqual({
+        mode: "original",
+      });
+    },
+  );
+
+  it.each(["failed", "executed"] as const)(
+    "reconciles an approved deep link with a %s runner result",
+    async (status) => {
+      const record = emailApprovalRecord();
+      record.approval.status = "approved";
+      record.toolCall.status = "authorized";
+      record.toolCall.metadata = {};
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jsonResponse(emailApprovalReview(record, "fresh"))),
+      );
+      window.location.hash = "#/approvals/approval_email";
+      const { rerender } = render(
+        <Dashboard data={data} loading={false} onRefresh={vi.fn()} />,
+      );
+      await screen.findByText(/waiting for the external runner/);
+      rerender(
+        <Dashboard
+          data={{ ...data, toolCalls: [{ ...record.toolCall, status }] }}
+          loading={false}
+          onRefresh={vi.fn()}
+        />,
+      );
+      expect(
+        screen.queryByText(/waiting for the external runner/),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText(
+          status === "failed" ? /Execution failed/ : /Execution completed/,
+        ),
+      ).toBeInTheDocument();
+    },
+  );
+
   it("serializes an inline-edited approval and renders the edited proposal", async () => {
     const user = userEvent.setup();
     let record = emailApprovalRecord();
@@ -887,7 +1111,9 @@ describe("fixed Community dashboard", () => {
       target: { value: JSON.stringify(editedInput, null, 2) },
     });
 
-    expect(screen.getByText("Your refund has been approved.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Your refund has been approved."),
+    ).toBeInTheDocument();
     expect(screen.getByText("Edited in technical details")).toBeInTheDocument();
     await user.click(
       screen.getByRole("button", { name: "Approve edited proposal" }),
@@ -1096,6 +1322,37 @@ describe("fixed Community dashboard", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("blocks empty, summary-only, revisionless and stale policy edits", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    window.location.hash = "#/policy";
+    const view = (input: DashboardData) => (
+      <Dashboard data={input} loading={!input.policy} onRefresh={vi.fn()} />
+    );
+    const { rerender } = render(
+      view({ ...data, policyFile: null, policy: null }),
+    );
+    const add = () => screen.getByRole("button", { name: "Add rule" });
+    expect(add()).toBeDisabled();
+    rerender(view({ ...data, policyFile: null }));
+    expect(add()).toBeDisabled();
+    rerender(view({ ...data, policyRevision: null }));
+    expect(add()).toBeDisabled();
+    rerender(view({ ...data, policyRevision: '"first"' }));
+    await user.click(add());
+    await user.type(screen.getByLabelText("Tool pattern"), "jira.close_issue");
+    const save = screen.getByRole("button", { name: "Save rule" });
+    expect(save).toBeEnabled();
+    rerender(view({ ...data, policyRevision: '"second"' }));
+    expect(save).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("The policy changed");
+    await user.click(save);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(add()).toBeEnabled();
+  });
+
   it("preserves content-source and influence policy fields during an unrelated edit", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn().mockResolvedValue({
@@ -1105,7 +1362,13 @@ describe("fixed Community dashboard", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     window.location.hash = "#/policy";
-    render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
+    render(
+      <Dashboard
+        data={{ ...data, policyRevision: '"current"' }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
 
     await user.click(screen.getByRole("button", { name: "Add rule" }));
     const editor = screen
@@ -1123,6 +1386,9 @@ describe("fixed Community dashboard", () => {
     const savedPolicy = JSON.parse(
       fetchMock.mock.calls[0]?.[1]?.body as string,
     );
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+      "if-match": '"current"',
+    });
     expect(savedPolicy.default.resultSource).toEqual({ integrity: "unknown" });
     expect(savedPolicy.tools["company.docs.search"].resultSource).toEqual({
       integrity: "organization_managed",

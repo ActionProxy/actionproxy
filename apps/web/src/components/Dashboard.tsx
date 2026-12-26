@@ -26,6 +26,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import openAiLinks from "../../../../examples/chatgpt-tunnel/openai-links.json";
@@ -44,7 +45,7 @@ import type {
 } from "../types";
 import {
   approveApproval,
-  buildAuditExportUrl,
+  downloadAudit,
   fetchApproval,
   fetchApprovalReview,
   fetchAuditVerification,
@@ -52,7 +53,7 @@ import {
   fetchToolCall,
   rejectApproval,
 } from "../lib/actionproxy-client";
-import { AgentDemoPanel } from "./AgentDemoPanel";
+import { AgentDemoPanel, hasLocalProof } from "./AgentDemoPanel";
 import { PolicyEditor } from "./PolicyEditor";
 import { ToolIntegrationsCard } from "./ToolIntegrationsCard";
 
@@ -84,6 +85,7 @@ type CommunityRoute =
   | { name: "audit" }
   | { name: "policy" }
   | { name: "integrations" }
+  | { name: "connect" }
   | {
       name: "demo";
       guided?: boolean;
@@ -161,6 +163,17 @@ export function Dashboard({
   snapshotState = "ready",
 }: DashboardProps) {
   const route = useCommunityRoute();
+  const [quickstartLink, setQuickstartLink] = useState("#/demo");
+  useEffect(() => {
+    if (route.name !== "demo") return;
+    setQuickstartLink(
+      quickstartReturnHref({
+        journey: route.journey ?? (route.sessionId ? "local" : undefined),
+        sessionId: route.sessionId,
+        guided: route.guided ? true : undefined,
+      }),
+    );
+  }, [route]);
   const [actionError, setActionError] = useState<string | null>(null);
   const waitingApproval = findWaitingApproval(data, route);
 
@@ -237,7 +250,7 @@ export function Dashboard({
               <a
                 aria-current={active ? "page" : undefined}
                 className={active ? "active" : undefined}
-                href={item.href}
+                href={item.route === "demo" ? quickstartLink : item.href}
                 key={item.href}
                 title={item.description}
               >
@@ -286,6 +299,12 @@ export function Dashboard({
           Refreshing gateway data…
         </p>
       )}
+      {Boolean(data.restrictedSections?.length) && (
+        <p className="banner" role="status">
+          This token cannot read {data.restrictedSections?.join(", ")}. Counts
+          and lists for these sections are unavailable.
+        </p>
+      )}
       {snapshotState === "recovered" && (
         <div className="snapshot-banner recovered" role="status">
           <ShieldCheck size={18} aria-hidden="true" />
@@ -319,10 +338,13 @@ export function Dashboard({
         </div>
       )}
 
-      {route.name === "overview" && <Overview data={data} />}
+      {route.name === "overview" && (
+        <Overview data={data} quickstartLink={quickstartLink} />
+      )}
       {route.name === "approvals" && <Approvals data={data} />}
       {route.name === "approvalDetail" && (
         <ApprovalDetail
+          key={route.id}
           data={data}
           id={route.id}
           onAction={runAction}
@@ -339,14 +361,18 @@ export function Dashboard({
       )}
       {route.name === "demo" && (
         <DemoLab
+          key={`${route.journey ?? "local"}:${route.sessionId ?? ""}`}
           data={data}
           loading={loading}
           onRefresh={onRefresh}
           route={route}
         />
       )}
+      {route.name === "connect" && (
+        <FirstRealTool quickstartLink={quickstartLink} />
+      )}
       {route.name === "toolCallDetail" && (
-        <ToolCallDetail data={data} id={route.id} />
+        <ToolCallDetail key={route.id} data={data} id={route.id} />
       )}
       {route.name === "notFound" && (
         <NotFound requestedPath={route.requestedPath} />
@@ -355,7 +381,123 @@ export function Dashboard({
   );
 }
 
-function Overview({ data }: { data: DashboardData }) {
+function FirstRealTool({ quickstartLink }: { quickstartLink: string }) {
+  const localOrigin =
+    window.location.protocol === "http:" &&
+    ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname)
+      ? window.location.origin
+      : "http://127.0.0.1:PORT";
+  return (
+    <section
+      className="panel first-real-tool"
+      aria-labelledby="first-real-tool-title"
+    >
+      <div className="panel-header">
+        <div>
+          <span className="command-kicker">After the local proof</span>
+          <h2 id="first-real-tool-title">Connect your first real tool</h2>
+          <p>
+            Start with a real local file write. No provider account or
+            credentials needed.
+          </p>
+        </div>
+        <a href={quickstartLink}>Back to Quickstart</a>
+      </div>
+      <ol className="first-tool-steps">
+        <li>
+          <h3>Download the small file runner</h3>
+          <p>
+            Keep this gateway running with the bundled demo policy. Download the
+            example and verify the archive against its{" "}
+            <a href="https://actionproxy.com/examples/approved-file.sha256">
+              SHA-256 checksum
+            </a>
+            , then extract it in a separate directory. Open Terminal there and
+            use Node.js 22–24.
+          </p>
+          <a
+            className="button-link"
+            href="https://actionproxy.com/examples/approved-file.tar.gz"
+          >
+            Download the approved-file example
+          </a>
+        </li>
+        <li>
+          <h3>Propose a file</h3>
+          <p>
+            The example uses the published JavaScript SDK. Its output is a new
+            Markdown file in your operating system's temporary directory.
+          </p>
+          <pre tabIndex={0}>
+            <code>{`npm ci --ignore-scripts\nnode approved-file.mjs --gateway ${localOrigin}`}</code>
+          </pre>
+          <p>
+            The terminal prints the action and output path, then waits. The file
+            does not exist yet.
+          </p>
+        </li>
+        <li>
+          <h3>Review the contents, then check the result</h3>
+          <p>
+            Open Pending approvals and select <code>local.write_note</code>.
+            Inspect its filename and content, then approve. The runner creates
+            the reviewed file and records its outcome. Open the printed file and
+            inspect Audit.
+          </p>
+          <div className="first-tool-links">
+            <a href="#/approvals">Open Pending approvals →</a>
+            <a href="#/audit">Open Audit →</a>
+          </div>
+          <p>
+            Run it again and reject the new proposal to confirm that rejection
+            creates no file. If you stop the terminal, reject any pending
+            proposal you no longer need.
+          </p>
+        </li>
+        <li>
+          <h3>Use the same boundary for your own tool</h3>
+          <p>
+            Replace the example's file-write callback with your existing
+            function, keeping execution after grant consumption and passing the
+            approved input. Keep your tool credentials in that runner.
+          </p>
+          <div className="first-tool-links">
+            <a href="https://github.com/ActionProxy/actionproxy/blob/main/docs/ADOPTING.md">
+              JavaScript and HTTP adoption guide →
+            </a>
+            <a href="https://github.com/ActionProxy/actionproxy/blob/main/packages/mcp-wrapper/README.md">
+              Connect an existing MCP server →
+            </a>
+          </div>
+        </li>
+      </ol>
+      <details>
+        <summary>Try the optional Gmail draft example</summary>
+        <p>
+          The downstream Google Workspace MCP reference requires a dedicated
+          mailbox and OAuth setup. It creates a draft; sending later in Gmail is
+          outside ActionProxy. Live Google acceptance remains separate.
+        </p>
+        <a href="https://github.com/ActionProxy/actionproxy/blob/v0.1.1/examples/google-workspace-mcp-demo/README.md">
+          Read the Gmail draft setup →
+        </a>
+      </details>
+      <p>
+        <a href="https://actionproxy.com/#connection-help">
+          Get help connecting your agent →
+        </a>
+      </p>
+    </section>
+  );
+}
+
+function Overview({
+  data,
+  quickstartLink,
+}: {
+  data: DashboardData;
+  quickstartLink: string;
+}) {
   const lifecycle = lifecycleState(data);
   const profiles = mcpProfiles(data);
   const readyChannels =
@@ -438,7 +580,9 @@ function Overview({ data }: { data: DashboardData }) {
               href={
                 lifecycle.approval
                   ? `#/approvals/${encodeURIComponent(lifecycle.approval.id)}`
-                  : "#/demo?journey=local"
+                  : quickstartLink.startsWith("#/demo?journey=local")
+                    ? quickstartLink
+                    : "#/demo?journey=local"
               }
               label={
                 lifecycle.complete
@@ -674,49 +818,141 @@ function ApprovalDetail({
   const [review, setReview] = useState<ApprovalReview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reviewLoading, setReviewLoading] = useState(true);
-  const completedRecord =
-    record && record.approval.status !== "pending" ? record : null;
-  const approval = completedRecord?.approval ?? listed ?? record?.approval;
+  const approval = record?.approval ?? listed;
+  const liveCall = data.toolCalls.find(
+    (call) => call.id === approval?.toolCallId,
+  );
   const toolCall =
-    completedRecord?.toolCall ??
-    data.toolCalls.find((call) => call.id === approval?.toolCallId) ??
-    record?.toolCall;
-  const [inputText, setInputText] = useState("");
+    liveCall && isTerminalToolCallStatus(liveCall.status)
+      ? liveCall
+      : (record?.toolCall ?? liveCall);
+  const [draft, setDraft] = useState<string | null>(null);
+  const pending = approval?.status === "pending";
+  const displayInput = prettyJson(
+    approval?.editedInput ?? approval?.originalInput,
+  );
+  const masked = displayInput.includes('"[REDACTED]"');
+  const editable =
+    pending &&
+    !masked &&
+    (approval.requiredApprovals ?? 1) === 1 &&
+    toolCall?.metadata?.approvalInputMode !== "original_only";
+  const inputText = editable && draft !== null ? draft : displayInput;
+  const parsedInput = parseJsonObject(inputText);
+  const proposedInput = parsedInput.ok
+    ? parsedInput.value
+    : approval?.originalInput;
+  const edited =
+    editable &&
+    draft !== null &&
+    parsedInput.ok &&
+    JSON.stringify(parsedInput.value) !==
+      JSON.stringify(approval?.originalInput);
   const [actor, setActor] = useState("local-reviewer@example.com");
   const [reason, setReason] = useState("");
   const [decisionState, setDecisionState] = useState<
     "idle" | "composing_rejection" | "approving" | "rejecting"
   >("idle");
-  const [completedDecision, setCompletedDecision] = useState<
-    "approved" | "rejected" | null
-  >(null);
+  const [decisionSubmitted, setDecisionSubmitted] = useState(false);
   const [proposedInputHash, setProposedInputHash] = useState<string>();
+  const loadId = useRef(0);
+  const busy = decisionState === "approving" || decisionState === "rejecting";
+  const callStatus = toolCall?.status;
+  const awaitingOutcome =
+    approval?.status === "approved" &&
+    callStatus !== undefined &&
+    !isTerminalToolCallStatus(callStatus);
+  const changedElsewhere =
+    pending && liveCall && liveCall.status !== "pending_approval";
+  const decisionsDisabled =
+    !pending ||
+    !review ||
+    review.freshness.state === "stale" ||
+    Boolean(changedElsewhere) ||
+    reviewLoading ||
+    busy ||
+    !actor.trim();
+  const resolvedDecision =
+    approval?.status === "rejected"
+      ? "rejected"
+      : approval?.status === "approved" && callStatus === "executed"
+        ? "approved"
+        : null;
+  const completedDecision = decisionSubmitted && resolvedDecision;
 
   const loadReview = useCallback(async () => {
+    const request = ++loadId.current;
     setReviewLoading(true);
     setLoadError(null);
+    setReview(null);
     try {
-      const [nextRecord, nextReview] = await Promise.all([
-        fetchApproval(id),
-        fetchApprovalReview(id),
-      ]);
-      setRecord(nextRecord);
-      setReview(nextReview);
+      // The review includes the complete record. Keep its hash and payload together.
+      const next = await fetchApprovalReview(id);
+      if (request !== loadId.current) return;
+      if (
+        next.approval.id !== id ||
+        next.approval.toolCallId !== next.toolCall.id ||
+        !next.reviewHash
+      ) {
+        throw new Error("The gateway returned a mismatched approval review.");
+      }
+      setRecord(next);
+      setReview(next);
+      return next;
     } catch (caught) {
-      setLoadError(caught instanceof Error ? caught.message : String(caught));
+      if (request === loadId.current)
+        setLoadError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setReviewLoading(false);
+      if (request === loadId.current) setReviewLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
     void loadReview();
+    return () => {
+      loadId.current++;
+    };
   }, [loadReview]);
 
+  // Reload a decision made in a second tab or channel. Poll the read-only
+  // endpoint so background refreshes never append new review audit events.
   useEffect(() => {
-    if (approval && !inputText)
-      setInputText(prettyJson(approval.editedInput ?? approval.originalInput));
-  }, [approval, inputText]);
+    if (busy || reviewLoading || !record || (!pending && !awaitingOutcome))
+      return;
+    let cancelled = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const next = await fetchApproval(id);
+        if (cancelled) return;
+        if (
+          next.approval.id === id &&
+          next.approval.toolCallId === next.toolCall.id
+        ) {
+          setRecord(next);
+        }
+      } catch {
+        // The last authoritative state stays visible until the next retry.
+      }
+      if (!cancelled) timer = window.setTimeout(poll, 5000);
+    };
+    timer = window.setTimeout(
+      poll,
+      changedElsewhere ? 0 : awaitingOutcome ? 1000 : 5000,
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    id,
+    busy,
+    reviewLoading,
+    Boolean(record),
+    pending,
+    awaitingOutcome,
+    Boolean(changedElsewhere),
+  ]);
 
   useEffect(() => {
     const parsed = parseJsonObject(inputText);
@@ -733,126 +969,45 @@ function ApprovalDetail({
     };
   }, [inputText]);
 
-  async function reconcileRecordedDecision() {
-    try {
-      const [nextRecord, nextReview] = await Promise.all([
-        fetchApproval(id),
-        fetchApprovalReview(id),
-      ]);
-      setRecord(nextRecord);
-      setReview(nextReview);
-      if (
-        nextRecord.approval.status === "approved" &&
-        !isTerminalToolCallStatus(nextRecord.toolCall.status)
-      ) {
-        const terminal = await pollApprovalOutcome(id, nextRecord, setRecord);
-        if (terminal.toolCall.status === "executed")
-          setCompletedDecision("approved");
-        return terminal;
-      }
-      if (
-        nextRecord.approval.status === "approved" &&
-        nextRecord.toolCall.status === "executed"
-      )
-        setCompletedDecision("approved");
-      if (nextRecord.approval.status === "rejected")
-        setCompletedDecision("rejected");
-      return nextRecord;
-    } catch (caught) {
-      setLoadError(caught instanceof Error ? caught.message : String(caught));
-      return null;
-    }
-  }
-
-  async function approve() {
-    if (!approval || !review || review.freshness.state === "stale") return;
-    const parsed = parseJsonObject(inputText);
-    if (!parsed.ok) {
-      setLoadError(parsed.error);
+  async function decide(choice: "approve" | "reject") {
+    if (!approval || !review || decisionsDisabled || review.approval.id !== id)
+      return;
+    if (choice === "reject" && !reason.trim()) return;
+    if (choice === "approve" && !parsedInput.ok) {
+      setLoadError(parsedInput.error);
       return;
     }
-    const edited =
-      JSON.stringify(parsed.value) !== JSON.stringify(approval.originalInput);
-    setDecisionState("approving");
-    let submitted:
-      | { approval: ApprovalRecord; toolCall: ToolCallRecord }
-      | undefined;
+    setDecisionState(choice === "approve" ? "approving" : "rejecting");
+    setLoadError(null);
+    let submitted = false;
     await onAction(async () => {
-      submitted = await approveApproval(approval.id, {
-        approvedBy: actor,
-        inputDecision: edited
-          ? { input: parsed.value, mode: "edited" }
-          : { mode: "original" },
-        reviewHash: review?.reviewHash,
-      });
+      const result =
+        choice === "approve"
+          ? await approveApproval(id, {
+              approvedBy: actor,
+              inputDecision:
+                edited && parsedInput.ok
+                  ? { input: parsedInput.value, mode: "edited" }
+                  : { mode: "original" },
+              reviewHash: review.reviewHash,
+            })
+          : await rejectApproval(id, {
+              reason: reason.trim(),
+              rejectedBy: actor,
+            });
+      submitted = true;
+      setRecord(result);
+      setDecisionSubmitted(true);
     });
     if (!submitted) {
-      const reconciled = await reconcileRecordedDecision();
-      if (reconciled?.approval.status === "pending")
-        setLoadError(
-          "The proposal is still pending. Refresh the review and try again.",
-        );
-      setDecisionState("idle");
-      return;
-    }
-    let nextRecord = submitted;
-    setRecord(nextRecord);
-    if (
-      nextRecord.approval.status === "approved" &&
-      !isTerminalToolCallStatus(nextRecord.toolCall.status)
-    ) {
-      nextRecord = await pollApprovalOutcome(
-        approval.id,
-        nextRecord,
-        setRecord,
-      );
-    }
-    if (
-      nextRecord.approval.status === "approved" &&
-      nextRecord.toolCall.status === "executed"
-    ) {
-      setCompletedDecision("approved");
-    } else if (nextRecord.toolCall.status === "failed") {
-      setLoadError(
-        "Approval was recorded, but tool execution failed. Inspect the audit evidence before retrying.",
-      );
-    }
-    setDecisionState("idle");
-  }
-
-  async function reject() {
-    if (
-      !approval ||
-      !review ||
-      !reason.trim() ||
-      review.freshness.state === "stale"
-    )
-      return;
-    setDecisionState("rejecting");
-    let submitted:
-      | { approval: ApprovalRecord; toolCall: ToolCallRecord }
-      | undefined;
-    await onAction(async () => {
-      submitted = await rejectApproval(approval.id, {
-        reason: reason.trim(),
-        rejectedBy: actor,
-      });
-    });
-    if (!submitted) {
-      const reconciled = await reconcileRecordedDecision();
+      const reconciled = await loadReview();
       if (reconciled?.approval.status === "pending") {
         setLoadError(
-          "The proposal is still pending. Refresh the review and try again.",
+          "The proposal is still pending. Review it before trying again.",
         );
-        setDecisionState("composing_rejection");
-      } else {
-        setDecisionState("idle");
+        setDecisionState(choice === "reject" ? "composing_rejection" : "idle");
+        return;
       }
-      return;
-    }
-    setRecord(submitted);
-    if (submitted.approval.status === "rejected") {
-      setCompletedDecision("rejected");
     }
     setDecisionState("idle");
   }
@@ -873,35 +1028,16 @@ function ApprovalDetail({
 
   const isEmail = toolCall.toolName === "gmail.send_email";
   const demoOrigin = isQuickstartCall(toolCall);
-  const parsedInput = parseJsonObject(inputText);
-  const proposedInput = parsedInput.ok
-    ? parsedInput.value
-    : approval.originalInput;
-  const edited =
-    JSON.stringify(proposedInput) !== JSON.stringify(approval.originalInput);
-  const stale = review?.freshness.state === "stale";
-  const decisionsDisabled =
-    approval.status !== "pending" ||
-    !review ||
-    Boolean(stale) ||
-    reviewLoading ||
-    decisionState === "approving" ||
-    decisionState === "rejecting";
-  const resolvedDecision =
-    completedDecision ??
-    (approval.status === "rejected"
-      ? "rejected"
-      : approval.status === "approved" && toolCall.status === "executed"
-        ? "approved"
-        : null);
+  const visibleInput = proposedInput ?? approval.originalInput;
   const sourceLabel =
     review?.actionEnvelope?.source.name ??
     review?.actionEnvelope?.agent.name ??
     toolCall.agentId;
   const destinationLabel =
-    review?.actionEnvelope?.executionMode === "local_mock" ||
-    toolCall.metadata?.demo
-      ? "Local mock email tool"
+    review?.actionEnvelope?.executionMode === "local_mock"
+      ? isEmail
+        ? "Local mock email tool"
+        : `Local mock ${toolCall.toolName}`
       : toolCall.toolName;
   const sourceChain = isTunnelCall(toolCall)
     ? ["Quickstart MCP request", "ActionProxy"]
@@ -946,8 +1082,10 @@ function ApprovalDetail({
         <div className="approval-safety-note" role="status">
           <ShieldAlert size={19} aria-hidden="true" />
           <span>
-            <strong>Nothing has executed yet.</strong> ActionProxy paused this
-            exact proposal before {destinationLabel} ran.
+            <strong>Nothing has executed yet.</strong>{" "}
+            {isEmail
+              ? "Check the recipient and message before approving."
+              : "Check the tool and its inputs before approving."}
           </span>
         </div>
       )}
@@ -977,17 +1115,39 @@ function ApprovalDetail({
           <dl>
             <div>
               <dt>To</dt>
-              <dd>{readableInputValue(proposedInput.to)}</dd>
+              <dd>{readableInputValue(visibleInput.to)}</dd>
             </div>
             <div>
               <dt>Subject</dt>
-              <dd>{readableInputValue(proposedInput.subject)}</dd>
+              <dd>{readableInputValue(visibleInput.subject)}</dd>
             </div>
             <div className="email-body-field">
               <dt>Body</dt>
-              <dd>{readableInputValue(proposedInput.body)}</dd>
+              <dd>{readableInputValue(visibleInput.body)}</dd>
             </div>
           </dl>
+        </section>
+      )}
+      {toolCall.toolName === "local.write_note" && (
+        <section
+          className="email-approval-preview"
+          aria-labelledby="file-preview-heading"
+        >
+          <h2 id="file-preview-heading">File waiting for review</h2>
+          <dl>
+            <div>
+              <dt>Filename</dt>
+              <dd>{readableInputValue(visibleInput.fileName)}</dd>
+            </div>
+            <div className="email-body-field">
+              <dt>Content</dt>
+              <dd>{readableInputValue(visibleInput.content)}</dd>
+            </div>
+          </dl>
+          <p>
+            The separate runner writes this file locally after approval. No
+            email is sent.
+          </p>
         </section>
       )}
       <section
@@ -1045,9 +1205,13 @@ function ApprovalDetail({
               <strong>
                 {resolvedDecision === "approved"
                   ? toolCall.status === "executed"
-                    ? "Executed successfully exactly once."
+                    ? demoOrigin
+                      ? "Executed successfully exactly once."
+                      : "Execution completed; outcome recorded."
                     : "Approved; waiting for terminal execution."
-                  : "Rejected. Nothing was sent."}
+                  : isEmail
+                    ? "Rejected. Nothing was sent."
+                    : "Rejected. Nothing executed."}
               </strong>{" "}
               {resolvedDecision === "approved"
                 ? "ActionProxy preserved the reviewed input and recorded the outcome."
@@ -1071,18 +1235,27 @@ function ApprovalDetail({
           )}
         </div>
       )}
-      {approval.status === "approved" && !resolvedDecision && (
+      {approval.status === "approved" &&
+        !resolvedDecision &&
+        !awaitingOutcome && (
+          <div className="approval-result rejected" role="alert">
+            Approval was recorded. Execution {toolCall.status}. Inspect the
+            audit evidence before retrying.
+          </div>
+        )}
+      {awaitingOutcome && (
         <div className="approval-result pending" role="status">
           <div>
             <RefreshCw size={18} aria-hidden="true" />
             <span>
               <strong>
-                {isTunnelCall(toolCall)
-                  ? "Approved; the MCP client is finishing the mock call"
-                  : "Approved; ActionProxy is finishing the mock call"}
+                {!demoOrigin
+                  ? "Approved; waiting for the external runner's result"
+                  : isTunnelCall(toolCall)
+                    ? "Approved; the MCP client is finishing the mock call"
+                    : "Approved; ActionProxy is finishing the mock call"}
               </strong>{" "}
-              Authorized is not the same as executed; this page is polling for
-              the terminal result.
+              This page checks for the final result automatically.
             </span>
           </div>
         </div>
@@ -1110,7 +1283,18 @@ function ApprovalDetail({
           )}
         </div>
       )}
-      {approval.status === "pending" && (
+      {pending && (approval.requiredApprovals ?? 1) > 1 && (
+        <p role="status">
+          {approval.decisions?.length ?? 0} of {approval.requiredApprovals}{" "}
+          approvals recorded.
+        </p>
+      )}
+      {pending && !reviewLoading && !review && (
+        <button type="button" onClick={() => void loadReview()}>
+          Refresh review
+        </button>
+      )}
+      {pending && (
         <div
           className="approval-form"
           aria-busy={
@@ -1128,8 +1312,8 @@ function ApprovalDetail({
           <div className="form-actions">
             <button
               type="button"
-              disabled={!actor.trim() || decisionsDisabled}
-              onClick={() => void approve()}
+              disabled={decisionsDisabled}
+              onClick={() => void decide("approve")}
             >
               <Check size={18} aria-hidden="true" />
               {decisionState === "approving"
@@ -1141,7 +1325,7 @@ function ApprovalDetail({
             <button
               className="secondary danger-action"
               type="button"
-              disabled={!actor.trim() || decisionsDisabled}
+              disabled={decisionsDisabled}
               onClick={() => setDecisionState("composing_rejection")}
             >
               Reject
@@ -1153,7 +1337,7 @@ function ApprovalDetail({
               className="approval-rejection-panel"
               onSubmit={(event) => {
                 event.preventDefault();
-                void reject();
+                void decide("reject");
               }}
             >
               <label>
@@ -1168,7 +1352,7 @@ function ApprovalDetail({
               <div className="form-actions">
                 <button
                   className="danger-confirm"
-                  disabled={!reason.trim() || decisionState === "rejecting"}
+                  disabled={!reason.trim() || decisionsDisabled}
                   type="submit"
                 >
                   {decisionState === "rejecting"
@@ -1210,15 +1394,21 @@ function ApprovalDetail({
               <strong>Proposed approved input</strong>
               <textarea
                 aria-label="Approved input JSON"
-                disabled={approval.status !== "pending"}
+                disabled={!editable || busy || reviewLoading}
                 value={inputText}
-                onChange={(event) => setInputText(event.target.value)}
+                onChange={(event) => setDraft(event.target.value)}
               />
-              <small>Edits are retained beside the original payload.</small>
+              <small>
+                {masked
+                  ? "Some fields are hidden. Only the original input can be approved."
+                  : pending && !editable
+                    ? "This proposal requires the original input."
+                    : "Edits are retained beside the original payload."}
+              </small>
               <small>
                 {edited ? "Edited" : "Proposed"} input hash:{" "}
                 {approval.approvedInputHash ??
-                  proposedInputHash ??
+                  (edited ? proposedInputHash : approval.originalInputHash) ??
                   "computed when submitted"}
               </small>
             </article>
@@ -1297,29 +1487,6 @@ function isTerminalToolCallStatus(status: ToolCallRecord["status"]): boolean {
   return ["blocked", "executed", "failed", "rejected"].includes(status);
 }
 
-async function pollApprovalOutcome(
-  approvalId: string,
-  initial: { approval: ApprovalRecord; toolCall: ToolCallRecord },
-  onUpdate: (record: {
-    approval: ApprovalRecord;
-    toolCall: ToolCallRecord;
-  }) => void,
-): Promise<{ approval: ApprovalRecord; toolCall: ToolCallRecord }> {
-  let current = initial;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (isTerminalToolCallStatus(current.toolCall.status)) return current;
-    await new Promise((resolve) => window.setTimeout(resolve, 500));
-    try {
-      current = await fetchApproval(approvalId);
-      onUpdate(current);
-    } catch {
-      // The dashboard also refreshes on focus and every five seconds. Keep the
-      // last authoritative record and let the operator retry a manual refresh.
-    }
-  }
-  return current;
-}
-
 function RunnerQueue({ data }: { data: DashboardData }) {
   return (
     <section className="panel page-panel" aria-labelledby="runner-heading">
@@ -1380,6 +1547,19 @@ function RunnerQueue({ data }: { data: DashboardData }) {
 
 function AuditLog({ events }: { events: AuditEvent[] }) {
   const [query, setQuery] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  async function exportEvents(format: "json" | "siem") {
+    setExporting(true);
+    setExportError("");
+    try {
+      await downloadAudit(format);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  }
   const [open, setOpen] = useState<Set<string>>(new Set());
   const groups = useMemo(() => groupAudit(events, query), [events, query]);
   return (
@@ -1403,14 +1583,25 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
           />
         </label>
         <div className="link-row">
-          <a className="text-link" href={buildAuditExportUrl("json")}>
+          <button
+            className="secondary"
+            type="button"
+            disabled={exporting}
+            onClick={() => void exportEvents("json")}
+          >
             Export JSON
-          </a>
-          <a className="text-link" href={buildAuditExportUrl("siem")}>
+          </button>
+          <button
+            className="secondary"
+            type="button"
+            disabled={exporting}
+            onClick={() => void exportEvents("siem")}
+          >
             Export SIEM
-          </a>
+          </button>
         </div>
       </div>
+      {exportError && <p role="alert">{exportError}</p>}
       {groups.length ? (
         <div className="audit-group-list">
           {groups.map((group) => {
@@ -1485,6 +1676,7 @@ function PolicyPage({
       observedTools={data.policyDetector?.tools ?? []}
       onAction={onAction}
       policyFile={data.policyFile}
+      policyRevision={data.policyRevision ?? null}
       policySummary={data.policy}
     />
   );
@@ -1631,62 +1823,63 @@ function DemoLab({
     localQuickstart.status.sessionId === route.sessionId
       ? localQuickstart.status
       : null;
-  useEffect(() => {
-    setLocalProofReady(false);
-  }, [journey, route.sessionId]);
   const localReturnToBase = route.sessionId
     ? `#/demo?journey=local&session=${encodeURIComponent(route.sessionId)}`
     : "#/demo?journey=local";
   const localReturnTo = route.guided
     ? `${localReturnToBase}&guided=1`
     : localReturnToBase;
+  const launchedLocally = journey === "local" && Boolean(route.sessionId);
+  const chooser = (
+    <section
+      className="panel quickstart-chooser"
+      aria-labelledby="quickstart-heading"
+    >
+      <div>
+        <span className="command-kicker">First-run companion</span>
+        <h2 id="quickstart-heading">
+          {route.sessionId
+            ? "What do you want to prove?"
+            : "See ActionProxy control a tool call"}
+        </h2>
+        <p>
+          Everything here is local and simulated. No email is sent, no customer
+          is changed, and no SaaS account is connected.
+        </p>
+      </div>
+      <div className="quickstart-choice-grid">
+        <a
+          aria-current={journey === "local" ? "step" : undefined}
+          className={journey === "local" ? "active" : undefined}
+          href={
+            journey === "local" && route.sessionId
+              ? `#/demo?journey=local&session=${encodeURIComponent(route.sessionId)}`
+              : "#/demo?journey=local"
+          }
+        >
+          <strong>Run the local proof</strong>
+          <span>No account or credential</span>
+          <small>Allow → human approval → deny</small>
+        </a>
+        <a
+          aria-current={journey === "chatgpt" ? "step" : undefined}
+          className={journey === "chatgpt" ? "active" : undefined}
+          href={
+            journey === "chatgpt" && route.sessionId
+              ? `#/demo?journey=chatgpt&session=${encodeURIComponent(route.sessionId)}`
+              : "#/demo?journey=chatgpt"
+          }
+        >
+          <strong>Connect ChatGPT</strong>
+          <span>Secure MCP Tunnel · eligible workspace required</span>
+          <small>Live external-host proof</small>
+        </a>
+      </div>
+    </section>
+  );
   return (
     <>
-      <section
-        className="panel quickstart-chooser"
-        aria-labelledby="quickstart-heading"
-      >
-        <div>
-          <span className="command-kicker">First-run companion</span>
-          <h2 id="quickstart-heading">
-            {route.sessionId
-              ? "What do you want to prove?"
-              : "See ActionProxy control a tool call"}
-          </h2>
-          <p>
-            Everything here is local and simulated. No email is sent, no
-            customer is changed, and no SaaS account is connected.
-          </p>
-        </div>
-        <div className="quickstart-choice-grid">
-          <a
-            aria-current={journey === "local" ? "step" : undefined}
-            className={journey === "local" ? "active" : undefined}
-            href={
-              journey === "local" && route.sessionId
-                ? `#/demo?journey=local&session=${encodeURIComponent(route.sessionId)}`
-                : "#/demo?journey=local"
-            }
-          >
-            <strong>Run the local proof</strong>
-            <span>No account or credential</span>
-            <small>Allow → human approval → deny</small>
-          </a>
-          <a
-            aria-current={journey === "chatgpt" ? "step" : undefined}
-            className={journey === "chatgpt" ? "active" : undefined}
-            href={
-              journey === "chatgpt" && route.sessionId
-                ? `#/demo?journey=chatgpt&session=${encodeURIComponent(route.sessionId)}`
-                : "#/demo?journey=chatgpt"
-            }
-          >
-            <strong>Connect ChatGPT</strong>
-            <span>Secure MCP Tunnel · eligible workspace required</span>
-            <small>Live external-host proof</small>
-          </a>
-        </div>
-      </section>
+      {!launchedLocally && chooser}
       <section className="demo-lab-notice" aria-label="Local demo notice">
         <span>
           <Beaker size={18} aria-hidden="true" />
@@ -1713,7 +1906,10 @@ function DemoLab({
             loading={
               loading ||
               Boolean(
-                route.sessionId && (localQuickstart.loading || !localStatus),
+                route.sessionId &&
+                (localQuickstart.loading ||
+                  localQuickstart.error ||
+                  localStatus?.setupStage !== "gateway_ready"),
               )
             }
             onProofStateChange={setLocalProofReady}
@@ -1731,6 +1927,11 @@ function DemoLab({
           sessionId={route.sessionId}
         />
       )}
+      {launchedLocally && chooser}
+      <p className="quickstart-real-tool-link">
+        Already completed the demo?{" "}
+        <a href="#/connect">Connect your first real tool →</a>
+      </p>
     </>
   );
 }
@@ -2584,6 +2785,48 @@ function QuickstartRuntimeStatus({
       : status.setupDetails?.runtimeKeyExcludedFromDocker === false
         ? "fail"
         : "pending";
+  const checks = (
+    <ul>
+      {status.checks.map((check) => (
+        <li className={check.state} key={check.id}>
+          {check.state === "pass" ? (
+            <Check size={15} aria-hidden="true" />
+          ) : check.state === "fail" || check.state === "action_required" ? (
+            <ShieldAlert size={15} aria-hidden="true" />
+          ) : (
+            <Circle size={15} aria-hidden="true" />
+          )}
+          <span>
+            <strong>{quickstartCheckLabel(check.id)}</strong>
+            {check.remediationCode && (
+              <small>{humanizeCode(check.remediationCode)}</small>
+            )}
+          </span>
+        </li>
+      ))}
+      {status.journey === "chatgpt" && (
+        <li className={runtimeKeyDockerState}>
+          {runtimeKeyDockerState === "pass" ? (
+            <Check size={15} aria-hidden="true" />
+          ) : runtimeKeyDockerState === "fail" ? (
+            <ShieldAlert size={15} aria-hidden="true" />
+          ) : (
+            <Circle size={15} aria-hidden="true" />
+          )}
+          <span>
+            <strong>OpenAI runtime key excluded from Docker</strong>
+            <small>
+              {runtimeKeyDockerState === "pass"
+                ? "Verified"
+                : runtimeKeyDockerState === "fail"
+                  ? "Credential boundary failed"
+                  : "Not checked yet"}
+            </small>
+          </span>
+        </li>
+      )}
+    </ul>
+  );
   return (
     <section
       className="quickstart-runtime-card"
@@ -2596,46 +2839,17 @@ function QuickstartRuntimeStatus({
         </div>
         <small>Session {status.sessionId}</small>
       </div>
-      <ul>
-        {status.checks.map((check) => (
-          <li className={check.state} key={check.id}>
-            {check.state === "pass" ? (
-              <Check size={15} aria-hidden="true" />
-            ) : check.state === "fail" || check.state === "action_required" ? (
-              <ShieldAlert size={15} aria-hidden="true" />
-            ) : (
-              <Circle size={15} aria-hidden="true" />
-            )}
-            <span>
-              <strong>{quickstartCheckLabel(check.id)}</strong>
-              {check.remediationCode && (
-                <small>{humanizeCode(check.remediationCode)}</small>
-              )}
-            </span>
-          </li>
-        ))}
-        {status.journey === "chatgpt" && (
-          <li className={runtimeKeyDockerState}>
-            {runtimeKeyDockerState === "pass" ? (
-              <Check size={15} aria-hidden="true" />
-            ) : runtimeKeyDockerState === "fail" ? (
-              <ShieldAlert size={15} aria-hidden="true" />
-            ) : (
-              <Circle size={15} aria-hidden="true" />
-            )}
-            <span>
-              <strong>OpenAI runtime key excluded from Docker</strong>
-              <small>
-                {runtimeKeyDockerState === "pass"
-                  ? "Verified"
-                  : runtimeKeyDockerState === "fail"
-                    ? "Credential boundary failed"
-                    : "Not checked yet"}
-              </small>
-            </span>
-          </li>
-        )}
-      </ul>
+      {status.journey === "local" &&
+      status.setupStage === "gateway_ready" &&
+      status.checks.length > 0 &&
+      status.checks.every((check) => check.state === "pass") ? (
+        <details className="quickstart-setup-details">
+          <summary>All {status.checks.length} setup checks passed</summary>
+          {checks}
+        </details>
+      ) : (
+        checks
+      )}
       {status.setupDetails && (
         <details className="quickstart-setup-details">
           <summary>Setup details</summary>
@@ -2741,32 +2955,41 @@ function QuickstartAuditProof({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [proofCopied, setProofCopied] = useState(false);
+  const verificationId = useRef(0);
   const verify = useCallback(async () => {
+    const request = ++verificationId.current;
     setLoading(true);
     setError(null);
+    setVerification(null);
     try {
       const next = await fetchAuditVerification();
+      if (request !== verificationId.current) return;
       setVerification(next);
       onVerifiedChange?.(next.valid);
     } catch (caught) {
+      if (request !== verificationId.current) return;
       setError(caught instanceof Error ? caught.message : String(caught));
       onVerifiedChange?.(false);
     } finally {
-      setLoading(false);
+      if (request === verificationId.current) setLoading(false);
     }
   }, [onVerifiedChange]);
 
   useEffect(() => {
     if (!ready) {
+      setLoading(false);
       setVerification(null);
       setError(null);
       onVerifiedChange?.(false);
       return;
     }
     void verify();
+    return () => {
+      verificationId.current++;
+    };
   }, [ready, verify, onVerifiedChange]);
 
-  const verified = verification?.valid === true;
+  const verified = ready && verification?.valid === true;
   const emailOutcome =
     chatGptProof?.email?.status === "rejected"
       ? "Email rejected by you; no execution occurred."
@@ -2779,7 +3002,7 @@ function QuickstartAuditProof({
       "Allowed read executed exactly once.",
       emailOutcome,
       "Destructive deletion denied before dispatch.",
-      `Local audit hash chain verified (${verification.checked} events checked).`,
+      `Local audit hash chain verified (${verification.partial ? "latest " : ""}${verification.checked} events checked).`,
       "Locally verified; not externally anchored.",
       "ActionProxy verified the local MCP path and policy outcomes. Confirm the upstream ChatGPT result in the conversation.",
     ].join("\n");
@@ -2860,7 +3083,9 @@ function QuickstartAuditProof({
         <span className="command-kicker">Final proof</span>
         <h3 id="quickstart-proof-heading">
           {verified
-            ? "Quickstart complete: audit chain verified"
+            ? verification.partial
+              ? "Quickstart complete: recent audit events verified"
+              : "Quickstart complete: audit chain verified"
             : verification && !verification.valid
               ? "Tool outcomes observed, but audit verification failed"
               : ready
@@ -2871,7 +3096,9 @@ function QuickstartAuditProof({
         </h3>
         <p>
           {verification?.valid
-            ? `${verification.checked} append-only events form a valid local hash chain.`
+            ? verification.partial
+              ? `The latest ${verification.checked} events verified. Older events were outside this check.`
+              : `${verification.checked} append-only events form a valid local hash chain.`
             : verification && !verification.valid
               ? `${verification.errors?.length ?? "Unknown"} audit-chain errors were found.`
               : "Verify the local hash chain, then inspect the human-readable lifecycle evidence."}
@@ -2893,6 +3120,11 @@ function QuickstartAuditProof({
                 ? "Retry verification"
                 : "Verify audit chain"}
         </button>
+        {verified && !chatGptProof && (
+          <a className="text-link" href="#/connect">
+            Write a file with approval
+          </a>
+        )}
         <a className="text-link" href="#/audit">
           Inspect evidence
         </a>
@@ -3383,15 +3615,13 @@ function lifecycleState(data: DashboardData) {
   const calls = data.toolCalls.filter(
     (call) => call.metadata?.demo === "customer-support-agent",
   );
-  const search = calls.some(
-    (call) => call.toolName === "docs.search" && call.status === "executed",
+  const email = latestToolCall(calls, "gmail.send_email");
+  const sessionId = email && localDemoQuickstartContext(email)?.sessionId;
+  const sessionCalls = calls.filter(
+    (call) => call.metadata.demoQuickstartSessionId === sessionId,
   );
-  const email = calls.find((call) => call.toolName === "gmail.send_email");
-  const denied = calls.some(
-    (call) =>
-      call.toolName === "dangerous.delete_customer" &&
-      call.status === "blocked",
-  );
+  const search = latestToolCall(sessionCalls, "docs.search");
+  const deletion = latestToolCall(sessionCalls, "dangerous.delete_customer");
   const approval = email
     ? data.pendingApprovals.find(
         (candidate) => candidate.toolCallId === email.id,
@@ -3399,12 +3629,7 @@ function lifecycleState(data: DashboardData) {
     : undefined;
   return {
     approval,
-    complete:
-      search &&
-      Boolean(
-        email && (email.status === "executed" || email.status === "rejected"),
-      ) &&
-      denied,
+    complete: hasLocalProof(data, search, email, deletion, sessionId),
   };
 }
 function groupAudit(events: AuditEvent[], query: string) {
@@ -3543,6 +3768,7 @@ function parseRoute(hash: string): CommunityRoute {
   if (parts[0] === "policy" && parts.length === 1) return { name: "policy" };
   if (parts[0] === "integrations" && parts.length === 1)
     return { name: "integrations" };
+  if (parts[0] === "connect" && parts.length === 1) return { name: "connect" };
   if (parts[0] === "demo" && parts.length === 1) {
     const journey = query.get("journey");
     const sessionId = query.get("session")?.trim();
@@ -3572,6 +3798,7 @@ function routeTitle(route: CommunityRoute) {
   if (route.name === "integrations")
     return "Approval channels, MCP profiles, and local mocks";
   if (route.name === "demo") return "Guided local and ChatGPT quickstart";
+  if (route.name === "connect") return "Your first governed tool";
   if (route.name === "toolCallDetail") return "Tool-call evidence";
   if (route.name === "notFound") return "Unknown Community route";
   return "Local and self-hosted evaluation";

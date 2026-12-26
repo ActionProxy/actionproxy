@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -1684,6 +1685,12 @@ describe('ActionProxyService', () => {
     })).rejects.toThrow('audit backend unavailable');
 
     await expect(service.getApproval(submitted.approval!.id)).resolves.toMatchObject({ status: 'approved' });
+    await expect(service.getToolCall(submitted.toolCall.id)).resolves.toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('Submit a new action for review'),
+    });
+    await expect(service.approveApproval(submitted.approval!.id, {})).rejects.toThrow('already approved');
+    await expect(service.listExecutionAttemptsForToolCall(submitted.toolCall.id)).resolves.toEqual([]);
     expect(syncApprovalPresentation).toHaveBeenCalledOnce();
     expect(syncApprovalPresentation).toHaveBeenCalledWith(expect.objectContaining({
       approval: expect.objectContaining({ status: 'approved' }),
@@ -2756,6 +2763,27 @@ describe('ActionProxyService', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('expires approvals during status polling without requiring access to the approval queue', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { service, auditStore } = makeHarness({ approvalAuthorizationTtlMs: 1_000 });
+    const request = {
+      agentId: 'demo', input: { to: 'customer@example.com' }, reason: 'Wait for review',
+      requestedBy: 'requester', toolName: 'gmail.send_email',
+    };
+    const options = { idempotencyKey: 'poll-expiring-call' };
+    const submitted = await service.submitToolCall(request, options);
+    const id = submitted.toolCall.id;
+    await expect(service.getToolCall(id)).resolves.toMatchObject({ status: 'pending_approval' });
+    vi.setSystemTime(new Date(submitted.approval!.authorization!.expiresAt));
+    const polls = await Promise.all([service.getToolCall(id), service.getToolCall(id)]);
+    expect(polls.map((record) => record.status)).toEqual(['rejected', 'rejected']);
+    await expect(service.submitToolCall(request, options)).resolves.toMatchObject({
+      approval: { status: 'expired' }, toolCall: { id, status: 'rejected' },
+    });
+    await expect(service.listExecutionAttemptsForToolCall(id)).resolves.toEqual([]);
+    expect((await auditStore.list()).filter((event) => event.type === 'approval.expired')).toHaveLength(1);
+  });
+
   it('expires approval authorization and never invokes the executor', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-07-11T10:00:00.000Z'));
@@ -3125,6 +3153,25 @@ describe('ActionProxyService', () => {
 
   for (const storage of idempotencyRaceStores()) {
     const raceIt = storage.available ? it : it.skip;
+    raceIt(`publishes one complete pending approval on keyed retries with ${storage.name} storage`, async () => {
+      const services = storage.create().map((store) => makeHarness({ store }).service);
+      const request = {
+        agentId: 'demo', input: { to: 'example@example.com' }, requestedBy: 'submitter',
+        reason: 'Retry a proposed email', toolName: 'gmail.send_email',
+      };
+      const results = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+        services[index % services.length]!.submitToolCall(request, { idempotencyKey: 'email-once' }),
+      ));
+      const [pending] = await services[0]!.listPendingApprovals();
+      expect(pending).toBeDefined();
+      for (const result of results) {
+        expect(result.toolCall.status).toBe('pending_approval');
+        expect(result.approval?.id).toBe(pending!.id);
+        expect(result.toolCall.id).toBe(pending!.toolCallId);
+      }
+      await expect(services[0]!.listPendingApprovals()).resolves.toHaveLength(1);
+    });
+
     raceIt(`dispatches one logical action for concurrent same-key submits with ${storage.name} storage`, async () => {
       const execute = vi.fn(async (input) => ({ ok: true, input }));
       const tools = newTestToolRegistry();
@@ -4033,7 +4080,15 @@ describe('ActionProxyService', () => {
         prepareGrant,
         recordPreparedGrantCreated,
       };
-      const { auditStore, service } = makeHarness({ executionGrants, store });
+      const { auditStore, service } = makeHarness({
+        executionGrants,
+        policy: {
+          version: 1,
+          default: { approval: 'required' },
+          tools: { 'prepared.test': { approval: 'never', externalExecution: { grantTtlSeconds: 9 } } },
+        },
+        store,
+      });
       service.installPreparedActionLifecycle(lifecycle);
       const submitted = await service.submitToolCall({
         agentId: 'prepared-action-agent',
@@ -4050,6 +4105,7 @@ describe('ActionProxyService', () => {
           inputDecision: { mode: 'original' },
         }),
       ).rejects.toThrow('stop after prepared approval finalization');
+      expect(prepareGrant).toHaveBeenCalledWith(expect.objectContaining({ ttlSeconds: 9 }));
       await expect(store.getApproval(submitted.approval!.id)).resolves.toMatchObject({ status: 'approved' });
       if (toolCallStatus === 'authorized') {
         const approvedToolCall = await store.getToolCall(submitted.toolCall.id);
@@ -4092,6 +4148,45 @@ describe('ActionProxyService', () => {
       expect(await auditStore.list(100)).toEqual(eventsBefore);
     },
   );
+
+  it.each([
+    { approval: 'never' as const, forceApproval: false },
+    { approval: 'never' as const, forceApproval: true },
+    { approval: 'required' as const, forceApproval: false },
+  ])('uses the matched grant TTL for $approval policy with forceApproval=$forceApproval', async ({ approval, forceApproval }) => {
+    const store = new MemoryStore();
+    const policy: PolicyFile = {
+      version: 1,
+      default: { approval: 'deny' },
+      tools: { 'crm.*': { approval, externalExecution: { grantTtlSeconds: 7 } } },
+    };
+    const secret = randomUUID();
+    const auditStore = new JsonlAuditStore(fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-ttl-')));
+    const executionGrants = new ExecutionGrantService(
+      { secret, ttlSeconds: 300 }, store, auditStore, undefined, () => hashJson(policy), testExecutionAuthorizations,
+    );
+    const { service } = makeHarness({ auditStore, executionGrants, store, policy, receiptSigningSecret: secret });
+    const request = {
+      action: { executionMode: 'external_grant' as const },
+      agentId: 'demo', input: { id: '42' }, reason: 'Update record', requestedBy: 'submitter',
+      toolName: 'crm.update_record',
+    };
+    const result = await service.submitToolCall(request, {
+      forceApproval,
+      ingress: { environment: 'local', protocol: 'actionproxy_http', source: 'http' },
+    });
+    if (forceApproval || approval === 'required') {
+      expect(result.toolCall.status).toBe('pending_approval');
+      await expect(store.listExecutionGrants()).resolves.toEqual([]);
+      await service.approveApproval(result.approval!.id, { approvedBy: 'reviewer' });
+    }
+    const grants = await store.listExecutionGrants();
+    expect(grants).toHaveLength(1);
+    expect(Date.parse(grants[0]!.expiresAt) - Date.parse(grants[0]!.createdAt)).toBe(7000);
+    const denied = await service.submitToolCall({ ...request, toolName: 'other.write' }, { forceApproval: true });
+    expect(denied.toolCall.status).toBe('blocked');
+    expect(denied.approval).toBeUndefined();
+  });
 
   it('binds an external attempt to the approved edited envelope without changing approval hashes', async () => {
     const createGrant = vi.fn(async () => ({ id: 'grant_edited_approval' }));

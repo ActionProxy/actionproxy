@@ -67,6 +67,9 @@ function mergeToolCall<TInput extends JsonObject>(
 ): SubmitToolCallResponse<TInput> {
   return {
     ...response,
+    ...(response.approval?.status === 'pending' && toolCall.status !== 'pending_approval'
+      ? { approval: undefined, submittedApproval: response.approval }
+      : {}),
     decision: toolCall.decision,
     error: toolCall.error,
     result: toolCall.result,

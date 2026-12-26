@@ -14,7 +14,7 @@ import {
   type PolicyFile,
   type PolicyRule,
 } from '../policy/policy-types';
-import { hashJson } from '../security/crypto';
+import { hashJson, sha256Hex } from '../security/crypto';
 import { requireScope } from '../security/scopes';
 import type { ApproverDirectoryService } from '../services/approver-directory';
 import type { PolicyDetectorService } from '../services/policy-detector';
@@ -146,6 +146,12 @@ const policySimulationSchema = z.object({
   toolName: z.string().min(1),
 });
 
+// Wildcard precedence depends on insertion order. A sorted policy hash would
+// miss a reorder, so bind the precondition to the complete JSON representation.
+function policyETag(policy: PolicyFile): string {
+  return `"${sha256Hex(JSON.stringify(policy))}"`;
+}
+
 export async function registerPolicyRoutes(
   app: FastifyInstance,
   policyManager: PolicyManager,
@@ -156,9 +162,11 @@ export async function registerPolicyRoutes(
     policyDetector?: PolicyDetectorService;
   } = {},
 ): Promise<void> {
-  app.get('/v1/policy', async (request) => {
+  app.get('/v1/policy', async (request, reply) => {
     requireScope(authContext(request), 'policy:read');
-    return policyManager.getPolicy();
+    const policy = structuredClone(policyManager.getPolicy());
+    reply.header('etag', policyETag(policy));
+    return policy;
   });
 
   app.get('/v1/policy/summary', async (request) => {
@@ -234,8 +242,19 @@ export async function registerPolicyRoutes(
       const nextPolicy = parsePolicy(request.body);
       await options.approverDirectory?.validatePolicy(nextPolicy, auth.workspaceId);
       const previousPolicy = policyManager.getPolicy();
+      // Keep the check and synchronous replacement together, after async validation.
+      const ifMatch = request.headers['if-match'];
+      if (ifMatch !== undefined && ifMatch.trim() !== '*') {
+        const current = policyETag(previousPolicy);
+        if (!ifMatch.split(',').some((tag) => tag.trim() === current)) {
+          return reply.status(412).send({
+            error: 'policy_changed',
+            message: 'The policy changed. Reload it and review your changes before saving again.',
+          });
+        }
+      }
       const previousPatterns = Object.keys(previousPolicy.tools);
-      const policy = policyManager.replacePolicy(nextPolicy);
+      const policy = structuredClone(policyManager.replacePolicy(nextPolicy));
       const nextPatterns = Object.keys(policy.tools);
       await options.policyDetector?.refreshPolicyCoverage(policy, auth.workspaceId);
 

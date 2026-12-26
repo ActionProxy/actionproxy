@@ -75,7 +75,7 @@ export const COMMUNITY_HTTP_OPERATIONS = Object.freeze([
   route("post", "/v1/execution-grants/{id}/outcome", "Execution", "Report an external execution outcome", { body: "ReportExecutionOutcome", headers: ["wrapperSession"] }),
 
   route("get", "/v1/policy", "Policy", "Get the active policy", { success: "PolicyFile" }),
-  route("put", "/v1/policy", "Policy", "Replace the active policy", { body: "PolicyFile" }),
+  route("put", "/v1/policy", "Policy", "Replace the active policy", { body: "PolicyFile", headers: ["policyRevision"] }),
   route("get", "/v1/policy/summary", "Policy", "Get a normalized policy summary"),
   route("get", "/v1/policy/presets", "Policy", "List Community policy presets"),
   route("post", "/v1/policy/simulate", "Policy", "Simulate policy without side effects", { body: "PolicySimulation" }),
@@ -151,6 +151,7 @@ const queryParameters = Object.freeze({
 });
 
 const headerParameters = Object.freeze({
+  policyRevision: header("If-Match", STRING_ID, false, "Use the ETag from GET /v1/policy to reject stale edits, or * for an existing policy."),
   idempotency: header("Idempotency-Key", { maxLength: 512, minLength: 1, type: "string" }, false, "Deduplicates a submission."),
   idempotencyRequired: header("Idempotency-Key", { maxLength: 512, minLength: 1, type: "string" }, true, "Required transport request identifier for the stdio MCP adapter."),
   mcpAccept: header("Accept", { type: "string" }, true, "Must accept both application/json and text/event-stream."),
@@ -277,6 +278,15 @@ function responsesFor(definition) {
   if (definition.body || definition.query || definition.headers?.some((name) => name.endsWith("Required"))) {
     responses["400"] = { description: "Request validation failed", content: jsonContent(schemaRef("Error")) };
   }
+  if (definition.path === "/v1/policy") {
+    if (definition.method === "get") {
+      responses[successStatus].headers = {
+        ETag: { description: "Strong validator for the active policy.", schema: STRING_ID },
+      };
+    } else if (definition.method === "put") {
+      responses["412"] = { description: "Policy changed since it was loaded", content: jsonContent(schemaRef("Error")) };
+    }
+  }
   return responses;
 }
 
@@ -330,7 +340,7 @@ function componentSchemas() {
     },
     ApproverGroupInput: { properties: { description: { type: "string" }, displayName: { type: "string" }, enabled: { type: "boolean" } }, type: "object" },
     ApproverUserInput: { properties: { defaultApprover: { type: "boolean" }, displayName: { type: "string" }, email: { oneOf: [{ format: "email", type: "string" }, { const: "" }] }, enabled: { type: "boolean" }, groups: { items: STRING_ID, type: "array" }, principalId: { maxLength: 512, minLength: 1, type: "string" }, slackUserId: { type: "string" }, telegramChatId: { type: "string" }, telegramUsername: { type: "string" }, telegramUserId: { type: "string" } }, type: "object" },
-    AuditVerification: { additionalProperties: false, properties: { checked: { minimum: 0, type: "integer" }, errors: { items: { additionalProperties: false, properties: { eventId: { type: "string" }, index: { minimum: 0, type: "integer" }, reason: { enum: ["previous_event_hash_mismatch", "missing_event_hash", "event_hash_mismatch"], type: "string" } }, required: ["eventId", "index", "reason"], type: "object" }, type: "array" }, firstEventHash: { pattern: "^[a-f0-9]{64}$", type: "string" }, lastEventHash: { pattern: "^[a-f0-9]{64}$", type: "string" }, valid: { type: "boolean" } }, required: ["checked", "errors", "valid"], type: "object" },
+    AuditVerification: { additionalProperties: false, properties: { partial: { description: "Older events exist outside this verification window.", type: "boolean" }, checked: { minimum: 0, type: "integer" }, errors: { items: { additionalProperties: false, properties: { eventId: { type: "string" }, index: { minimum: 0, type: "integer" }, reason: { enum: ["previous_event_hash_mismatch", "missing_event_hash", "event_hash_mismatch"], type: "string" } }, required: ["eventId", "index", "reason"], type: "object" }, type: "array" }, firstEventHash: { pattern: "^[a-f0-9]{64}$", type: "string" }, lastEventHash: { pattern: "^[a-f0-9]{64}$", type: "string" }, valid: { type: "boolean" } }, required: ["checked", "errors", "valid"], type: "object" },
     AuthContext: { properties: { authProvider: { enum: ["api_key", "none", "oidc_jwt", "slack", "telegram"], type: "string" }, clientId: { type: "string" }, displayName: { type: "string" }, email: { type: "string" }, groups: { items: { type: "string" }, type: "array" }, principalId: { type: "string" }, principalType: { enum: ["local", "service_account", "slack", "telegram", "user"], type: "string" }, scopes: { items: { type: "string" }, type: "array" }, workspaceId: { type: "string" } }, required: ["authProvider", "displayName", "groups", "principalId", "principalType", "scopes", "workspaceId"], type: "object" },
     CancelApproval: { properties: { approvalNonce: STRING_ID, cancelledBy: STRING_ID, reason: { type: "string" } }, type: "object" },
     ConsumeExecutionGrant: { properties: { input: JSON_OBJECT, policyVersionHash: { type: "string" }, toolCallId: STRING_ID, toolName: STRING_ID }, required: ["input", "toolCallId", "toolName"], type: "object" },

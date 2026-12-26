@@ -3,6 +3,8 @@ import {
   ActionProxyApiError,
   ActionProxyClient,
   ActionProxyExternalActionError,
+  ActionProxyReplayError,
+  ActionProxyWaitTimeoutError,
   gatedTool,
   runExternalAction,
 } from './index';
@@ -827,6 +829,7 @@ describe('gatedTool', () => {
 
   it('can wait for the final tool-call state and merge the latest status', async () => {
     const response = submitResponse({
+      approval: { id: 'approval_2', status: 'pending' },
       status: 'pending_approval',
       toolCall: toolCall({
         decision: 'require_approval',
@@ -860,10 +863,102 @@ describe('gatedTool', () => {
     expect(result.status).toBe('executed');
     expect(result.result).toEqual({ sent: true });
     expect(result.toolCall).toEqual(finalToolCall);
+    expect(result.approval).toBeUndefined();
+    expect(result.submittedApproval).toEqual({ id: 'approval_2', status: 'pending' });
   });
 });
 
 describe('runExternalAction', () => {
+  const action = {
+    agentId: 'external-runner',
+    idempotencyKey: 'search-once',
+    input: { query: 'refund' },
+    reason: 'Search once',
+    requestedBy: 'runner@example.com',
+    toolName: 'docs.search',
+  };
+
+  it.each(['submit', 'poll', 'withheld'] as const)('surfaces completed %s replay without consuming again', async (mode) => {
+    const executed = toolCall({ result: { externalExecutionOutcome: { rows: 1 } }, resultWithheld: mode === 'withheld' });
+    const initial = mode === 'poll' ? toolCall({ status: 'pending_approval' }) : executed;
+    const fetch = vi.fn<ActionProxyFetch>()
+      .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: initial })))
+      .mockResolvedValueOnce(jsonResponse(executed));
+    const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+    const execute = vi.fn(async () => ({ rows: 1 }));
+    const result = runExternalAction({ ...action, client, execute, wait: { timeoutMs: 1000 } });
+    await expect(result).rejects.toBeInstanceOf(ActionProxyReplayError);
+    await expect(result).rejects.toMatchObject({
+      toolCall: executed,
+      storedResult: mode === 'withheld' ? undefined : { rows: 1 },
+    });
+    expect(fetch).toHaveBeenCalledTimes(mode === 'poll' ? 2 : 1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(['slow response', 'slow body', 'pending approval'] as const)(
+    'enforces the full polling budget for %s and ignores late grants',
+    async (mode) => {
+      vi.useFakeTimers();
+      try {
+        const pending = toolCall({ status: 'pending_approval' });
+        const granted = toolCall({ status: 'authorized', result: { grant: { id: 'late' } } });
+        const late = () => new Promise<void>((resolve) => setTimeout(resolve, 100));
+        const fetch = vi.fn<ActionProxyFetch>()
+          .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: pending })))
+          .mockImplementationOnce(async () => {
+            if (mode === 'slow response') await late();
+            if (mode === 'slow body') return { ok: true, status: 200, text: async () => { await late(); return JSON.stringify(granted); } };
+            return jsonResponse(mode === 'pending approval' ? pending : granted);
+          });
+        const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+        const execute = vi.fn(async () => ({ rows: 1 }));
+        const result = runExternalAction({ ...action, client, execute, wait: { intervalMs: 500, timeoutMs: 25 } });
+        const failure = expect(result).rejects.toBeInstanceOf(ActionProxyWaitTimeoutError);
+        await vi.advanceTimersByTimeAsync(25);
+        await failure;
+        await expect(result).rejects.toMatchObject({
+          toolCallId: pending.id,
+          lastStatus: mode === 'pending approval' ? 'pending_approval' : undefined,
+        });
+        expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['succeeded', 'unknown_outcome'] as const)('retains %s dispatch evidence when reporting fails', async (status) => {
+    const callbackError = new Error('provider disconnected');
+    const reportingError = new TypeError('fetch failed');
+    const authorized = toolCall({ status: 'authorized', result: { grant: { id: 'grant_1' } } });
+    const fetch = vi.fn<ActionProxyFetch>()
+      .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorized })))
+      .mockResolvedValueOnce(jsonResponse(authorized))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, grant: { id: 'grant_1' } }))
+      .mockRejectedValueOnce(reportingError);
+    const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+    const execute = vi.fn(async () => {
+      if (status === 'unknown_outcome') throw callbackError;
+      return { rows: 1 };
+    });
+    const result = runExternalAction({ ...action, client, execute });
+    await expect(result).rejects.toBeInstanceOf(ActionProxyExternalActionError);
+    await expect(result).rejects.toMatchObject({
+      causeError: status === 'succeeded' ? reportingError : callbackError,
+      execution: { grantId: 'grant_1', downstreamStatus: status, reportConfirmed: false, reportingError },
+      message: expect.stringMatching(/toolcall_1.*grant_1.*[Rr]econcile/),
+      toolCall: authorized,
+    });
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch.mock.calls[3]?.[0]).toMatch(/grant_1\/outcome$/);
+    expect(JSON.parse(fetch.mock.calls[3]?.[1]?.body ?? '{}').status).toBe(status);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it('submits an external action, consumes the grant, executes downstream, and reports success', async () => {
     const submitted = submitResponse({
       status: 'pending_approval',

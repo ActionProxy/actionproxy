@@ -91,6 +91,8 @@ export interface ApprovalRecord {
   rejectionReason?: string;
   note?: string;
   originalInput: JsonObject;
+  requiredApprovals?: number;
+  decisions?: { actor: string }[];
   originalEnvelopeHash?: string;
   originalInputHash?: string;
   editedInput?: JsonObject;
@@ -379,6 +381,7 @@ export interface QuickstartStatus {
 }
 
 export interface AuditVerification {
+  partial?: boolean;
   checked: number;
   errors: Array<{
     eventId: string;
@@ -508,5 +511,7 @@ export interface DashboardData {
   policy: PolicySummary | null;
   policyDetector: PolicyDetectorResponse | null;
   policyFile: PolicyFile | null;
+  policyRevision?: string | null;
+  restrictedSections?: string[];
   toolCalls: ToolCallRecord[];
 }

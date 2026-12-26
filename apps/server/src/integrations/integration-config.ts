@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { isMcpProfileId, mcpProfileYamlPath, trimTrailingSlash, writeMcpProfileYaml } from '../security/integration-config';
 import type { AppConfig } from '../config';
 import { evaluatePolicy } from '../policy/evaluate-policy';
 import type { PolicyFile } from '../policy/policy-types';
@@ -616,10 +617,9 @@ export class IntegrationConfigService {
   saveMcpProfile(profile: McpWrapperProfile): McpWrapperProfileSummary {
     const config = this.readConfig();
     config.mcpWrapper = config.mcpWrapper ?? {};
-    config.mcpWrapper.profiles = config.mcpWrapper.profiles ?? {};
-    config.mcpWrapper.profiles[profile.id] = profile;
+    writeMcpProfileYaml(this.mcpDir, profile.id, this.generateMcpYaml(profile));
+    config.mcpWrapper.profiles = { ...config.mcpWrapper.profiles, [profile.id]: profile };
     this.writeConfig(config);
-    this.writeMcpProfileYaml(profile);
     return {
       ...profile,
       discoveredTools: this.getMcpDiscoveredTools(profile.id, config),
@@ -638,7 +638,8 @@ export class IntegrationConfigService {
     policy?: PolicyFile,
   ): McpDiscoveredTool[] {
     const config = this.readConfig();
-    const profile = config.mcpWrapper?.profiles?.[profileId];
+    const profiles = config.mcpWrapper?.profiles;
+    const profile = profiles && Object.hasOwn(profiles, profileId) ? profiles[profileId] : undefined;
     if (!profile)
       throw new Error(`MCP wrapper profile not found: ${profileId}`);
     config.mcpWrapper = config.mcpWrapper ?? {};
@@ -662,7 +663,8 @@ export class IntegrationConfigService {
   }
 
   getMcpProfile(profileId: string): McpWrapperProfile | undefined {
-    return this.readConfig().mcpWrapper?.profiles?.[profileId];
+    const profiles = this.readConfig().mcpWrapper?.profiles;
+    return profiles && Object.hasOwn(profiles, profileId) ? profiles[profileId] : undefined;
   }
 
   generateMcpYaml(profile: McpWrapperProfile): string {
@@ -937,21 +939,8 @@ export class IntegrationConfigService {
     );
   }
 
-  private writeMcpProfileYaml(profile: McpWrapperProfile): void {
-    fs.mkdirSync(this.profileDir(profile.id), { recursive: true });
-    fs.writeFileSync(
-      this.profileYamlPath(profile.id),
-      this.generateMcpYaml(profile),
-      'utf8',
-    );
-  }
-
-  private profileDir(profileId: string): string {
-    return path.join(this.mcpDir, profileId);
-  }
-
   private profileYamlPath(profileId: string): string {
-    return path.join(this.profileDir(profileId), 'actionproxy.mcp.yaml');
+    return mcpProfileYamlPath(this.mcpDir, profileId);
   }
 }
 
@@ -988,7 +977,7 @@ function normalizeLocalIntegrationConfig(
   const profiles = rawProfiles
     ? Object.fromEntries(
         Object.entries(rawProfiles).flatMap(([profileId, value]) =>
-          isRecord(value)
+          isMcpProfileId(profileId) && isRecord(value) && isMcpProfileId(value.id ?? profileId)
             ? [
                 [
                   profileId,
@@ -1174,10 +1163,6 @@ function blankToUndefined(value: string | undefined): string | undefined {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
   return trimmed || undefined;
-}
-
-function trimTrailingSlash(value: string): string {
-  return value.replace(/\/+$/u, '');
 }
 
 function stripUndefined(value: unknown): unknown {

@@ -13,6 +13,36 @@ afterEach(async () => {
 });
 
 describe('policy routes', () => {
+  it('guards full policy replacement against stale edits even when only wildcard order changed', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-policy-etag-'));
+    const policyPath = path.join(dataDir, 'policy.yaml');
+    const policy = {
+      version: 1,
+      default: { approval: 'required' },
+      tools: { 'demo.*': { approval: 'required' }, 'demo.notes.*': { approval: 'deny' } },
+    };
+    fs.writeFileSync(policyPath, JSON.stringify(policy));
+    app = await buildApp({ dataDir, host: '127.0.0.1', logLevel: 'silent', policyPath, port: 0 });
+    const url = '/v1/policy';
+    const initial = await app.inject({ method: 'GET', url });
+    expect(initial.json()).toEqual(policy);
+    expect(initial.headers.etag).toMatch(/^"[0-9a-f]{64}"$/u);
+    const headers = { 'if-match': String(initial.headers.etag) };
+    const reordered = { ...policy, tools: Object.fromEntries(Object.entries(policy.tools).reverse()) };
+    expect((await app.inject({ method: 'PUT', url, headers, payload: reordered })).statusCode).toBe(200);
+    const after = fs.readFileSync(policyPath, 'utf8');
+    const stale = await app.inject({ method: 'PUT', url, headers, payload: policy });
+    expect(stale.statusCode).toBe(412);
+    expect(stale.json()).toMatchObject({ error: 'policy_changed' });
+    expect(fs.readFileSync(policyPath, 'utf8')).toBe(after);
+    const current = await app.inject({ method: 'GET', url });
+    expect(current.headers.etag).not.toEqual(initial.headers.etag);
+    expect(Object.keys(current.json().tools)).toEqual(Object.keys(reordered.tools));
+    const audit = await app.inject({ method: 'GET', url: '/v1/audit' });
+    expect(audit.json().events.filter((event: { type: string }) => event.type === 'policy.updated')).toHaveLength(1);
+    expect((await app.inject({ method: 'PUT', url, headers: { 'if-match': '*' }, payload: policy })).statusCode).toBe(200);
+  });
+
   it('returns a sanitized policy summary with exact, wildcard, and default decisions', async () => {
     app = await buildApp({
       dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-policy-test-')),

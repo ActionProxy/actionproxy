@@ -42,6 +42,13 @@ export class ActionProxyApiError extends Error {
   }
 }
 
+export class ActionProxyWaitTimeoutError extends Error {
+  constructor(readonly toolCallId: string, readonly lastStatus?: ToolCallStatus) {
+    super(`Timed out waiting for ActionProxy tool call ${toolCallId}. Last status: ${lastStatus ?? 'unavailable'}. Inspect this action before retrying.`);
+    this.name = 'ActionProxyWaitTimeoutError';
+  }
+}
+
 export class ActionProxyClient {
   private readonly baseUrl: string;
   private readonly fetchFn: ActionProxyFetch;
@@ -66,8 +73,8 @@ export class ActionProxyClient {
     });
   }
 
-  async getToolCall<TInput extends JsonObject = JsonObject>(id: string): Promise<ToolCallRecord<TInput>> {
-    return this.request<ToolCallRecord<TInput>>(`/v1/tool-calls/${encodeURIComponent(id)}`);
+  async getToolCall<TInput extends JsonObject = JsonObject>(id: string, signal?: AbortSignal): Promise<ToolCallRecord<TInput>> {
+    return this.request<ToolCallRecord<TInput>>(`/v1/tool-calls/${encodeURIComponent(id)}`, { signal });
   }
 
   async listToolCalls<TInput extends JsonObject = JsonObject>(
@@ -197,19 +204,38 @@ export class ActionProxyClient {
     const intervalMs = options.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const terminalStatuses = new Set(options.until ?? DEFAULT_TERMINAL_STATUSES);
-    const start = Date.now();
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
+      throw new RangeError('timeoutMs must be between 0 and 2147483647.');
+    }
+    const deadline = performance.now() + timeoutMs;
+    const controller = new AbortController();
+    let lastStatus: ToolCallStatus | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new ActionProxyWaitTimeoutError(id, lastStatus);
+        reject(error);
+        controller.abort(error);
+      }, timeoutMs);
+    });
 
-    while (true) {
-      const toolCall = await this.getToolCall<TInput>(id);
-      if (terminalStatuses.has(toolCall.status)) {
-        return toolCall;
+    // Custom fetch implementations can ignore abort. Never accept a late
+    // authorization or issue a follow-up poll after the deadline.
+    const poll = async () => {
+      while (!controller.signal.aborted && performance.now() < deadline) {
+        const toolCall = await this.getToolCall<TInput>(id, controller.signal);
+        const remaining = deadline - performance.now();
+        if (controller.signal.aborted || remaining <= 0) break;
+        lastStatus = toolCall.status;
+        if (terminalStatuses.has(lastStatus)) return toolCall;
+        await delay(Math.min(intervalMs, remaining));
       }
-
-      if (Date.now() - start >= timeoutMs) {
-        throw new Error(`Timed out waiting for ActionProxy tool call ${id}. Last status: ${toolCall.status}.`);
-      }
-
-      await delay(intervalMs);
+      throw new ActionProxyWaitTimeoutError(id, lastStatus);
+    };
+    try {
+      return await Promise.race([poll(), timedOut]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -219,12 +245,14 @@ export class ActionProxyClient {
       body?: unknown;
       headers?: Record<string, string>;
       method?: 'GET' | 'POST';
+      signal?: AbortSignal;
     } = {},
   ): Promise<T> {
     const response = await this.fetchFn(`${this.baseUrl}${path}`, {
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       headers: this.headers(init.headers),
       method: init.method ?? 'GET',
+      ...(init.signal ? { signal: init.signal } : {}),
     });
     const text = await response.text();
     const body = parseBody(text);

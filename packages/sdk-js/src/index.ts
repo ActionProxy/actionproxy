@@ -1,9 +1,11 @@
 export {
   ActionProxyApiError,
   ActionProxyClient,
+  ActionProxyWaitTimeoutError,
 } from './client';
 export {
   ActionProxyExternalActionError,
+  ActionProxyReplayError,
   runExternalAction,
 } from './external-runner';
 export { gatedTool } from './gated-tool';

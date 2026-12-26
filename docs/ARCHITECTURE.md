@@ -97,6 +97,20 @@ The versioned `actionproxy.action-request.v1` evidence is computed before
 policy evaluation. Approval reviews, receipts, execution attempts, and grants
 bind the normalized action envelope and input hashes.
 
+## Storage adapter compatibility
+
+A pending call and its initial approval must become visible together. Custom
+[store adapters](../apps/server/src/storage/store.ts) must persist a supplied
+approval in the same transaction as the call in both `createToolCall` and
+`createToolCallIdempotentlyAtomically`. If either insert fails, roll back both
+and any new idempotency record.
+
+For the runner queue, `listExecutionGrants` sorts by `createdAt`, then `id`,
+both descending. Apply workspace and availability filters before the limit.
+When `availableAt` is set, include only unconsumed grants that expire after
+that instant. The next page starts strictly before the `before` cursor in
+that order. Ignoring the cursor can repeat a page indefinitely.
+
 ## Authentication and authorization
 
 Local development may use `ACTIONPROXY_AUTH_MODE=none` only on a safe loopback

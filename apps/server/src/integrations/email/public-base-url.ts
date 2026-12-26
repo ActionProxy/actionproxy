@@ -1,3 +1,5 @@
+import { trimTrailingSlash } from '../../security/integration-config';
+
 export interface EmailPublicBaseUrlOptions {
   label?: string;
   requireHttps?: boolean;
@@ -31,7 +33,7 @@ export function normalizeEmailPublicBaseUrl(
     throw new Error(`${label} must not contain a query string or fragment.`);
   }
 
-  const pathname = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+  const pathname = parsed.pathname === '/' ? '' : trimTrailingSlash(parsed.pathname);
   return `${parsed.protocol}//${parsed.host}${pathname}`;
 }
 

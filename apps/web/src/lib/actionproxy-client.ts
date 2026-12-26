@@ -67,20 +67,34 @@ export interface PolicySimulationBody {
   toolName: string;
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+class RequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function request(url: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(url, {
     ...init,
     headers: requestHeaders(init),
   });
-  const body = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
     const message =
       typeof body === "object" && body && "message" in body
         ? String(body.message)
         : `Request failed: ${response.status}`;
-    throw new Error(message);
+    throw new RequestError(message, response.status);
   }
-  return body as T;
+  return response;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await request(url, init);
+  return response.json();
 }
 
 function requestHeaders(init?: RequestInit): HeadersInit | undefined {
@@ -163,9 +177,16 @@ export async function fetchApprovalReview(id: string): Promise<ApprovalReview> {
 export async function fetchAuthorizedActions(): Promise<
   AuthorizedActionSummary[]
 > {
-  return requestJson<{ authorizedActions: AuthorizedActionSummary[] }>(
+  const {authorizedActions: recent} = await requestJson<{ authorizedActions: AuthorizedActionSummary[] }>(
     "/v1/authorized-actions?limit=100&status=all",
-  ).then((body) => body.authorizedActions);
+  );
+  if (recent.length < 100) return recent;
+  // A full history page can hide older grants that still need a runner.
+  const { authorizedActions: waiting } = await requestJson<{ authorizedActions: AuthorizedActionSummary[] }>(
+    "/v1/authorized-actions?limit=100&status=waiting",
+  );
+  const waitingIds = new Set(waiting.map((entry) => entry.grant.id));
+  return [...waiting, ...recent.filter((entry) => !waitingIds.has(entry.grant.id))];
 }
 
 export async function fetchAuditEvents(limit = 500): Promise<AuditEvent[]> {
@@ -287,7 +308,8 @@ function parseQuickstartStatus(
 function parseSetupDetails(
   value: unknown,
 ): NonNullable<QuickstartStatus["setupDetails"]> {
-  if (!isRecord(value)) throw new Error("Quickstart setup details are invalid.");
+  if (!isRecord(value))
+    throw new Error("Quickstart setup details are invalid.");
   const allowedKeys = new Set([
     "composeVersion",
     "dockerVersion",
@@ -357,16 +379,33 @@ function safeLoopbackHttpUrl(value: unknown): value is string {
   }
 }
 
-export function buildAuditExportUrl(format: "json" | "siem" = "json"): string {
-  return `/v1/audit/export?format=${format}`;
+export async function downloadAudit(format: "json" | "siem"): Promise<void> {
+  const response = await request(`/v1/audit/export?format=${format}`);
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `actionproxy-audit-${Date.now()}.${format === "siem" ? "ndjson" : "json"}`;
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
 }
 
 export async function fetchPolicySummary(): Promise<PolicySummary | null> {
   return requestJson<PolicySummary>("/v1/policy/summary").catch(() => null);
 }
 
-export async function fetchPolicyFile(): Promise<PolicyFile | null> {
-  return requestJson<PolicyFile>("/v1/policy").catch(() => null);
+async function fetchPolicySnapshot() {
+  try {
+    const response = await request("/v1/policy");
+    const policyFile: PolicyFile = await response.json();
+    const tag = response.headers.get("etag");
+    const policyRevision = tag && /^"[0-9a-f]{64}"$/u.test(tag) ? tag : null;
+    return { policyFile, policyRevision };
+  } catch {
+    return { policyFile: null, policyRevision: null };
+  }
 }
 
 export async function fetchPolicyDetector(): Promise<PolicyDetectorResponse | null> {
@@ -388,6 +427,16 @@ export async function fetchApprovers(): Promise<ApproverDirectoryResponse | null
 }
 
 export async function fetchDashboardData(): Promise<DashboardData> {
+  const restrictedSections: string[] = [];
+  async function scoped<T>(label: string, result: Promise<T[]>): Promise<T[]> {
+    try {
+      return await result;
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.status !== 403) throw error;
+      restrictedSections.push(label);
+      return [];
+    }
+  }
   const [
     health,
     toolCalls,
@@ -395,18 +444,18 @@ export async function fetchDashboardData(): Promise<DashboardData> {
     auditEvents,
     authorizedActions,
     policy,
-    policyFile,
+    { policyFile, policyRevision },
     policyDetector,
     integrations,
     approvers,
   ] = await Promise.all([
     fetchHealth(),
-    fetchToolCalls(),
-    fetchPendingApprovals(),
-    fetchAuditEvents(),
-    fetchAuthorizedActions(),
+    scoped("tool calls", fetchToolCalls()),
+    scoped("approvals", fetchPendingApprovals()),
+    scoped("audit", fetchAuditEvents()),
+    scoped("authorized actions", fetchAuthorizedActions()),
     fetchPolicySummary(),
-    fetchPolicyFile(),
+    fetchPolicySnapshot(),
     fetchPolicyDetector(),
     fetchIntegrations(),
     fetchApprovers(),
@@ -421,6 +470,8 @@ export async function fetchDashboardData(): Promise<DashboardData> {
     policy,
     policyDetector,
     policyFile,
+    policyRevision,
+    restrictedSections: restrictedSections.sort(),
     toolCalls,
   };
 }
@@ -464,9 +515,11 @@ export async function rejectApproval(
 
 export async function savePolicy(
   policy: PolicyFile,
+  revision?: string,
 ): Promise<{ policy: PolicyFile; summary: PolicySummary }> {
   return requestJson("/v1/policy", {
     body: JSON.stringify(policy),
+    headers: revision ? { "if-match": revision } : undefined,
     method: "PUT",
   });
 }

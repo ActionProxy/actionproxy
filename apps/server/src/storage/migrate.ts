@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PolicyFile } from '../policy/policy-types';
+import type { AuditListFilters, AuditListLimit } from './audit-store';
 
 export interface PolicyVersionRecord {
   id: string;
@@ -248,6 +249,41 @@ export function runSqlite(
 
   if (!options.json || !output) return [];
   return JSON.parse(output) as unknown[];
+}
+
+/** Keyset pages keep large audit reads within the SQLite CLI output buffer. */
+export function readSqliteAuditRows(
+  databasePath: string,
+  limit: AuditListLimit,
+  filters: AuditListFilters,
+): Record<string, unknown>[] {
+  const count = limit === 'all' ? Infinity : Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+  const conditions = [
+    filters.from ? `timestamp >= ${sqlLiteral(filters.from)}` : undefined,
+    filters.to ? `timestamp <= ${sqlLiteral(filters.to)}` : undefined,
+    filters.toolCallId ? `tool_call_id = ${sqlLiteral(filters.toolCallId)}` : undefined,
+    filters.workspaceId ? `workspace_id = ${sqlLiteral(filters.workspaceId)}` : undefined,
+  ].filter(Boolean);
+  const rows: Record<string, unknown>[] = [];
+  let pageSize = Math.min(count, 256);
+  while (rows.length < count) {
+    const last = rows.at(-1);
+    const where = last
+      ? [...conditions, `(timestamp, id) < (${sqlLiteral(String(last.timestamp))}, ${sqlLiteral(String(last.id))})`]
+      : conditions;
+    const size = Math.min(pageSize, count - rows.length);
+    const sql = `SELECT * FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY timestamp DESC, id DESC LIMIT ${size};`;
+    try {
+      const page = runSqlite(databasePath, sql, { json: true }) as Record<string, unknown>[];
+      rows.push(...page);
+      if (page.length < size) break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOBUFS' || size <= 1) throw error;
+      pageSize = Math.floor(size / 2);
+    }
+  }
+  return rows;
 }
 
 export function sqlLiteral(value: string | null | undefined): string {

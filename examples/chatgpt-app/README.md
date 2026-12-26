@@ -16,7 +16,8 @@ a public deployment requires.
 
 ## Run the local smoke test
 
-Use Node.js 22 or 24. From the repository root:
+Use Node.js 24.23.0 or a later Node 24 release for this checkout. Run the
+fixture from the repository root.
 
 ```bash
 corepack pnpm install --frozen-lockfile

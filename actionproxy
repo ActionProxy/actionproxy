@@ -59,19 +59,16 @@ fi
 unset OPENAI_API_KEY 2>/dev/null || true
 
 if ! command -v node >/dev/null 2>&1; then
-  printf '%s\n' '[NODE_MISSING] ActionProxy requires Node.js 22, 23, or 24.' >&2
-  printf '%s\n' 'Fix: install Node.js 24, then run ./actionproxy again.' >&2
+  printf '%s\n' '[NODE_MISSING] This checkout requires Node.js 24.23.0 or a later Node 24 release.' >&2
+  printf '%s\n' 'Install a supported Node.js version, then run ./actionproxy again.' >&2
   exit 1
 fi
 
-NODE_MAJOR=$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || printf '0')
-case "$NODE_MAJOR" in
-  22|23|24) ;;
-  *)
-    printf '%s\n' "[NODE_UNSUPPORTED] Found Node.js $(node -v 2>/dev/null || printf 'unknown'); ActionProxy supports Node.js 22-24." >&2
-    printf '%s\n' 'Fix: use Node.js 24, then run ./actionproxy again.' >&2
-    exit 1
-    ;;
-esac
+# Keep this pre-import check aligned with isSupportedNode in first-run.mjs.
+if ! node -e 'const match = /^24\.(\d+)\.\d+$/.exec(process.versions.node); process.exit(match && Number(match[1]) >= 23 ? 0 : 1)' 2>/dev/null; then
+  printf '%s\n' "[NODE_UNSUPPORTED] Found Node.js $(node -v 2>/dev/null || printf 'unknown'). This checkout requires Node.js 24.23.0 or a later Node 24 release." >&2
+  printf '%s\n' 'Switch to a supported Node.js version, then run ./actionproxy again.' >&2
+  exit 1
+fi
 
 exec node "$SCRIPT_DIR/scripts/first-run.mjs" "$@"

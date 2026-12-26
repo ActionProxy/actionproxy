@@ -1,9 +1,10 @@
-import type { ActionProxyClient, JsonObject, ToolCallRecord } from '@actionproxy/sdk-js';
+import { runExternalAction, type JsonObject, type RunExternalActionClient } from '@actionproxy/sdk-js';
 
-export interface ProxyToolRunOptions<TInput extends JsonObject, TResult> {
+export interface ProxyToolRunOptions<TInput extends JsonObject> {
   agentId: string;
-  client: ActionProxyClient;
-  execute: (input: TInput) => Promise<TResult>;
+  client: RunExternalActionClient;
+  execute: (approvedInput: TInput) => Promise<void>;
+  idempotencyKey: string;
   input: TInput;
   reason: string;
   requestedBy: string;
@@ -14,72 +15,30 @@ export interface ProxyToolRunOptions<TInput extends JsonObject, TResult> {
   };
 }
 
-export async function authorizeAndRunExternalTool<TInput extends JsonObject, TResult>(
-  options: ProxyToolRunOptions<TInput, TResult>,
-): Promise<{ result: TResult; toolCall: ToolCallRecord<TInput> }> {
-  const submitted = await options.client.submitToolCall<TInput>({
+export async function authorizeAndRunExternalTool<TInput extends JsonObject>(
+  options: ProxyToolRunOptions<TInput>,
+) {
+  const { toolCall } = await runExternalAction<TInput>({
     agentId: options.agentId,
+    client: options.client,
+    idempotencyKey: options.idempotencyKey,
     input: options.input,
-    metadata: { actionproxyExecution: 'external', source: 'framework-integration-example' },
+    metadata: { source: 'framework-integration-example' },
     reason: options.reason,
     requestedBy: options.requestedBy,
     toolName: options.toolName,
+    wait: { intervalMs: 1000, timeoutMs: 120_000, ...options.wait },
+    execute: async (approvedInput) => {
+      try {
+        await options.execute(approvedInput);
+      } catch {
+        // The SDK reports this message as an unknown outcome. Keep provider details private.
+        throw new Error('Check the downstream system before considering another attempt.');
+      }
+      return { completed: true };
+    },
   });
 
-  const toolCall =
-    submitted.status === 'pending_approval'
-      ? await options.client.waitForToolCall<TInput>(submitted.id, {
-          intervalMs: options.wait?.intervalMs ?? 1000,
-          timeoutMs: options.wait?.timeoutMs ?? 120_000,
-        })
-      : submitted.toolCall;
-
-  if (toolCall.status !== 'authorized' && toolCall.status !== 'executed') {
-    throw new Error(`ActionProxy did not authorize ${options.toolName}. Final status: ${toolCall.status}.`);
-  }
-
-  const grant = executionGrantFromResult(toolCall.result);
-  if (!grant) {
-    throw new Error(`ActionProxy authorized ${options.toolName} without an execution grant.`);
-  }
-
-  await options.client.consumeExecutionGrant<TInput>(grant.id, {
-    input: toolCall.input,
-    policyVersionHash: grant.policyVersionHash,
-    toolCallId: toolCall.id,
-    toolName: options.toolName,
-  });
-
-  let result: TResult;
-  try {
-    result = await options.execute(toolCall.input);
-  } catch (error) {
-    await options.client.reportExecutionGrantOutcome(grant.id, {
-      error: error instanceof Error ? error.message : String(error),
-      status: 'failed',
-    });
-    throw error;
-  }
-
-  const reported = await options.client.reportExecutionGrantOutcome<TInput>(grant.id, {
-    result: isRecord(result) ? result : { value: result },
-    status: 'succeeded',
-  });
-
-  return {
-    result,
-    toolCall: reported.toolCall,
-  };
-}
-
-function executionGrantFromResult(result: unknown): { id: string; policyVersionHash?: string } | undefined {
-  if (!isRecord(result) || !isRecord(result.grant) || typeof result.grant.id !== 'string') return undefined;
-  return {
-    id: result.grant.id,
-    policyVersionHash: typeof result.grant.policyVersionHash === 'string' ? result.grant.policyVersionHash : undefined,
-  };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  // Only the status and reference belong in the framework's tool response.
+  return { status: toolCall.status, toolCallId: toolCall.id };
 }

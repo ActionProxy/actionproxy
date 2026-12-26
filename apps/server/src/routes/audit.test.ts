@@ -16,6 +16,22 @@ afterEach(async () => {
 });
 
 describe('audit routes', () => {
+  it.each([
+    '/v1/audit?type=policy.deny',
+    '/v1/audit?cursor=unknown',
+    '/v1/audit?limit=1.5',
+    '/v1/audit/export?type=policy.allow',
+    '/v1/audit/export?limit=1',
+    '/v1/audit/verify?cursor=unknown',
+    '/v1/audit/verify?limit=0',
+  ])('rejects unsupported audit filters or limits for %s', async (url) => {
+    app = Fastify({ logger: false });
+    await registerAuditRoutes(app, new JsonlAuditStore(tempDir()));
+    const response = await app.inject({ method: 'GET', url });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toBe('invalid_audit_query');
+  });
+
   it('lists audit events inside the requested date range', async () => {
     const auditStore = new JsonlAuditStore(tempDir());
     await auditStore.append(auditEvent('evt_old', 'policy.allow', '2026-06-20T08:00:00.000Z'));

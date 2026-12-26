@@ -1,6 +1,7 @@
 # ActionProxy Community test status
 
-Last reviewed: **2026-08-18**
+The release evidence below is dated. For the latest source checks, see the
+[Community CI runs](https://github.com/ActionProxy/actionproxy/actions/workflows/security.yml).
 
 This page records what the Community/OSS boundary tests automatically, what has
 been exercised only with local fixtures or mocks, and what still needs manual or
@@ -22,6 +23,14 @@ npm view @actionproxy/mcp-wrapper@0.1.1 version dist.integrity repository.url di
 Logged-out installs, SDK imports, and MCP `doctor --json` passed on Node
 22.15.0 and 24.11.0. ActionProxy does not publish a registry container image;
 the Community gateway remains a source-built distribution.
+
+**Using this checkout?** The [adoption guide](ADOPTING.md#choose-the-code-you-will-run)
+compares the two builds. The source wrapper accepts newline-delimited messages,
+the SDK exposes additional failure details and the
+[file example](../examples/external-runner/approved-file/) is included here.
+For the tagged gateway, use the
+[standalone file example](https://actionproxy.com/quickstart/#first-real-tool).
+Custom stores should check [adapter compatibility](ARCHITECTURE.md#storage-adapter-compatibility).
 
 A live ChatGPT Secure MCP Tunnel run, a live Google Workspace downstream-MCP
 run, and an uninvolved-user walkthrough remain post-release validation. Those

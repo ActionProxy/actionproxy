@@ -52,6 +52,7 @@ export interface ContentExposureRevisionGuard {
 }
 
 export interface AtomicIdempotentToolCallInput {
+  approval?: ApprovalRecord;
   idempotency: IdempotencyRecord;
   toolCall: ToolCallRecord;
 }
@@ -274,12 +275,17 @@ export interface ListToolCallsFilters {
 }
 
 export interface ListExecutionGrantsFilters {
+  /** Seek strictly before this grant in descending (createdAt, id) order. */
+  before?: Pick<ExecutionGrantRecord, 'createdAt' | 'id'>;
+  /** Narrow the runner queue to unconsumed grants still valid at this time. */
+  availableAt?: string;
   limit?: number;
   workspaceId?: string;
 }
 
 export interface Store {
-  createToolCall(record: ToolCallRecord): Promise<ToolCallRecord>;
+  /** When an approval is supplied, both records must be inserted together or neither may survive. */
+  createToolCall(record: ToolCallRecord, approval?: ApprovalRecord): Promise<ToolCallRecord>;
   createToolCallIdempotentlyAtomically(input: AtomicIdempotentToolCallInput): Promise<AtomicIdempotentToolCallResult>;
   updateToolCall(record: ToolCallRecord): Promise<ToolCallRecord>;
   getToolCall(id: string): Promise<ToolCallRecord | undefined>;

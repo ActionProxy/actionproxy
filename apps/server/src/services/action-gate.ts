@@ -309,13 +309,7 @@ export class ActionProxyService {
           );
         }
         const approval = await this.deps.store.getApprovalByToolCallId(replayedToolCall.id);
-        if (
-          !approval &&
-          replayedToolCall.actionEnvelope?.preparedAction &&
-          replayedToolCall.decision === 'require_approval'
-        ) {
-          throw new ConflictError('Prepared-action approval publication is incomplete; reject and resubmit with a new key.');
-        }
+        assertApprovalPublished(replayedToolCall, approval);
         if (options.revision && approval) {
           const supersededApproval = await this.deps.store.getApproval(options.revision.fromApprovalId);
           const supersededToolCall = await this.deps.store.getToolCall(options.revision.fromToolCallId);
@@ -457,7 +451,8 @@ export class ActionProxyService {
       workspaceId,
     });
     const policyEvaluation = effectivePolicyEvaluation(baseEvaluation, contentInfluence?.evidence);
-    const evaluation: PolicyEvaluation = (options.forceApproval || prepared) && policyEvaluation.decision === 'allow'
+    const serverRequiredApproval = Boolean(options.forceApproval || prepared) && policyEvaluation.decision === 'allow';
+    const evaluation: PolicyEvaluation = serverRequiredApproval
       ? {
           ...policyEvaluation,
           decision: 'require_approval',
@@ -504,6 +499,7 @@ export class ActionProxyService {
       ...toolCall,
       decisionTrace: {
         ...(await this.decisionTraceForToolCall(toolCall, providerEvaluation)),
+        ...(serverRequiredApproval ? { serverRequiredApproval: true } : {}),
         ...(canonicalActionRequest
           ? { canonicalRequestEvidence: canonicalActionRequestEvidence(canonicalActionRequest) }
           : {}),
@@ -517,20 +513,22 @@ export class ActionProxyService {
       // follows durable exposure and audit evidence.
       toolCall = { ...toolCall, resultWithheld: true };
     }
-    const preparedApprovalCandidate = prepared && evaluation.decision === 'require_approval'
+    // Publish the pending action and its authorization in the same transaction
+    // as the idempotency reservation. A retry must never see an empty queue.
+    const pendingCandidate = evaluation.decision === 'require_approval'
       ? await this.buildPendingApprovalCandidate({
           actionEnvelope,
           actor,
           auth: options.auth,
           input: effectiveRequest.input,
           now,
-          prepared: true,
+          prepared: Boolean(prepared),
           rule: evaluation.rule,
           toolCall,
           workspaceId,
         })
       : undefined;
-    if (preparedApprovalCandidate) toolCall = preparedApprovalCandidate.toolCall;
+    if (pendingCandidate) toolCall = pendingCandidate.toolCall;
     const idempotency = options.idempotencyKey
       ? {
           createdAt: now,
@@ -545,7 +543,7 @@ export class ActionProxyService {
     if (prepared && this.preparedActionLifecycle) {
       if (options.revision) {
         const revisionResult = await this.preparedActionLifecycle.persistRevision({
-          approval: requiredPreparedApproval(preparedApprovalCandidate).approval,
+          approval: requiredPendingApproval(pendingCandidate).approval,
           createdAt: options.revision.createdAt,
           createdBy: options.revision.createdBy,
           fromApprovalId: options.revision.fromApprovalId,
@@ -570,7 +568,7 @@ export class ActionProxyService {
         };
       }
       const reservation = await this.preparedActionLifecycle.persistSubmission({
-        approval: preparedApprovalCandidate?.approval,
+        approval: pendingCandidate?.approval,
         idempotency,
         prepared,
         toolCall,
@@ -581,9 +579,7 @@ export class ActionProxyService {
       if (reservation.outcome === 'replay') {
         const replayedToolCall = await this.getToolCall(reservation.toolCall.id, options.auth);
         const approval = reservation.approval ?? await this.deps.store.getApprovalByToolCallId(replayedToolCall.id);
-        if (!approval && replayedToolCall.decision === 'require_approval') {
-          throw new ConflictError('Prepared-action approval publication is incomplete; reject and resubmit with a new key.');
-        }
+        assertApprovalPublished(replayedToolCall, approval);
         await this.recordPreparedSubmissionPublishedBestEffort({
           actor,
           approval,
@@ -597,6 +593,7 @@ export class ActionProxyService {
       persistedPreparedApproval = reservation.approval;
     } else if (idempotency) {
       const reservation = await this.deps.store.createToolCallIdempotentlyAtomically({
+        approval: pendingCandidate?.approval,
         idempotency,
         toolCall,
       });
@@ -606,11 +603,12 @@ export class ActionProxyService {
       if (reservation.outcome === 'replay') {
         const replayedToolCall = await this.getToolCall(reservation.toolCall.id, options.auth);
         const approval = await this.deps.store.getApprovalByToolCallId(replayedToolCall.id);
+        assertApprovalPublished(replayedToolCall, approval);
         return approval ? { approval, toolCall: replayedToolCall } : { toolCall: replayedToolCall };
       }
       toolCall = reservation.toolCall;
     } else {
-      await this.deps.store.createToolCall(toolCall);
+      await this.deps.store.createToolCall(toolCall, pendingCandidate?.approval);
     }
     const observation = {
       agentId: effectiveRequest.agentId,
@@ -738,29 +736,11 @@ export class ActionProxyService {
 
     if (evaluation.decision === 'require_approval') {
       const influenceIntroducedApproval = contentInfluence?.evidence.baseDecision === 'allow';
-      const candidate = prepared
-        ? requiredPreparedApproval(preparedApprovalCandidate)
-        : await this.buildPendingApprovalCandidate({
-            actionEnvelope,
-            actor,
-            auth: options.auth,
-            input: effectiveRequest.input,
-            now,
-            prepared: false,
-            rule: evaluation.rule,
-            toolCall,
-            workspaceId,
-          });
-      let approval = prepared ? persistedPreparedApproval ?? candidate.approval : candidate.approval;
+      const candidate = requiredPendingApproval(pendingCandidate);
+      const approval = persistedPreparedApproval ?? candidate.approval;
       const resolvedRecipients = candidate.resolvedRecipients;
-      if (prepared) {
-        if (toolCall.status !== 'pending_approval' || approval.toolCallId !== toolCall.id) {
-          throw new ConflictError('Prepared approval publication does not match the authoritative tool call.');
-        }
-      } else {
-        toolCall = candidate.toolCall;
-        await this.deps.store.updateToolCall(toolCall);
-        await this.deps.store.createApproval(approval);
+      if (toolCall.status !== 'pending_approval' || approval.toolCallId !== toolCall.id) {
+        throw new ConflictError('Approval publication does not match the authoritative tool call.');
       }
       const authorization = approval.authorization;
       if (!authorization || !approval.reviewHash) {
@@ -856,7 +836,6 @@ export class ActionProxyService {
           effectiveRequest.input,
           actor,
           options.auth,
-          evaluation.rule.externalExecution?.grantTtlSeconds,
           receipt,
         )
       : await this.executeToolCall(toolCall, effectiveRequest.input, actor, options.auth, receipt);
@@ -944,6 +923,17 @@ export class ActionProxyService {
     const toolCall = await this.deps.store.getToolCall(id);
     if (!toolCall) throw new NotFoundError(`Tool call not found: ${id}`);
     assertWorkspace(toolCall.workspaceId, auth);
+    // SDK and MCP callers poll the action without necessarily opening a review.
+    // Apply the same atomic expiry transition used by the approval queue.
+    if (toolCall.status === 'pending_approval') {
+      const approval = await this.deps.store.getApprovalByToolCallId(id);
+      if (approval && (approval.workspaceId ?? 'default') === (toolCall.workspaceId ?? 'default')) {
+        const current = await this.expireApprovalIfNeeded(approval, toolCall, auth);
+        if (current.status === 'expired') {
+          return { ...toolCall, status: 'rejected', updatedAt: current.expiredAt ?? current.updatedAt };
+        }
+      }
+    }
     return toolCall;
   }
 
@@ -1605,10 +1595,29 @@ export class ActionProxyService {
         toolCall,
       });
       const executedToolCall = approvedEnvelope.executionMode === 'external_grant'
-        ? await this.authorizeExternalExecution(toolCall, approvedInput, actor, auth, undefined, receipt, updatedApproval)
+        ? await this.authorizeExternalExecution(toolCall, approvedInput, actor, auth, receipt, updatedApproval)
         : await this.executeToolCall(toolCall, approvedInput, actor, auth, receipt, updatedApproval);
 
       return { approval: updatedApproval, toolCall: executedToolCall };
+    } catch (error) {
+      // This request won the final decision. A non-prepared action cannot
+      // resume on a second approval. Record the failure only if no attempt
+      // exists, so an ambiguous or dispatched action can never be retried.
+      if (!toolCall.actionEnvelope?.preparedAction) {
+        const current = await this.deps.store.getToolCall(toolCall.id);
+        if (
+          current?.status === 'pending_approval' &&
+          !await this.deps.store.getExecutionAttemptByToolCallId(current.workspaceId ?? 'default', current.id)
+        ) {
+          const receipt = await this.deps.store.getActionReceiptByToolCallId(current.id);
+          await this.failToolCall(
+            current, approvedInput, actor,
+            'Approval was recorded but execution could not be prepared. Submit a new action for review.',
+            auth, receipt,
+          );
+        }
+      }
+      throw error;
     } finally {
       await this.syncApprovalPresentationBestEffort(updatedApproval, toolCall, resolution);
     }
@@ -1669,9 +1678,9 @@ export class ActionProxyService {
       throw new ConflictError('Approved prepared action does not match its finalized input binding.');
     }
     await this.preparedActionLifecycle?.assertApprovalCurrent(toolCall, approvedInput);
-    const revalidationFailure = await this.finalPolicyRevalidationFailure(toolCall, approvedInput);
-    if (revalidationFailure) {
-      return this.failToolCall(toolCall, approvedInput, approval.approvedBy ?? 'actionproxy:approval', revalidationFailure, requestAuth);
+    const policy = await this.revalidateFinalPolicy(toolCall, approvedInput);
+    if (typeof policy === 'string') {
+      return this.failToolCall(toolCall, approvedInput, approval.approvedBy ?? 'actionproxy:approval', policy, requestAuth);
     }
 
     const finalDecision = [...(approval.decisions ?? [])]
@@ -1715,6 +1724,7 @@ export class ActionProxyService {
       issuedAt,
       receipt,
       toolCall: baseToolCall,
+      ttlSeconds: policy.rule.externalExecution?.grantTtlSeconds,
     });
     const attemptSeed = hashJson({ grantId: grant.id, kind: 'prepared-external-attempt', seed });
     const attempt: ExecutionAttemptRecordV1 = {
@@ -3083,14 +3093,14 @@ export class ActionProxyService {
     input: JsonObject,
     actor: string,
     auth?: AuthContext,
-    ttlSeconds?: number,
     receipt?: ActionReceiptRecord,
     approval?: ApprovalRecord,
   ): Promise<ToolCallRecord> {
-    const revalidationFailure = await this.finalPolicyRevalidationFailure(toolCall, input);
-    if (revalidationFailure) {
-      return this.failToolCall(toolCall, input, actor, revalidationFailure, auth, receipt);
+    const policy = await this.revalidateFinalPolicy(toolCall, input);
+    if (typeof policy === 'string') {
+      return this.failToolCall(toolCall, input, actor, policy, auth, receipt);
     }
+    const ttlSeconds = policy.rule.externalExecution?.grantTtlSeconds;
 
     const actionEnvelope = actionEnvelopeForInput(this.actionEnvelopeForToolCall(toolCall), input);
     const baseToolCall: ToolCallRecord = {
@@ -3415,7 +3425,12 @@ export class ActionProxyService {
     );
     if (approvedBindingFailure) throw new ConflictError(approvedBindingFailure);
     const approvedEvaluation = effectivePolicyEvaluation(approvedBaseEvaluation, approvedInfluence?.evidence);
-    if (originalEvaluation.decision !== 'require_approval') {
+    const serverRequiredApproval =
+      originalEvaluation.decision === 'allow' &&
+      toolCall.decision === 'require_approval' &&
+      toolCall.decisionTrace?.matchedRule === originalEvaluation.matchedRule &&
+      (toolCall.decisionTrace?.serverRequiredApproval === true || Boolean(toolCall.actionEnvelope?.preparedAction));
+    if (originalEvaluation.decision !== 'require_approval' && !serverRequiredApproval) {
       throw new ConflictError('The submitted action no longer follows an approval-required policy path. Resubmit it.');
     }
     if (approvedEvaluation.decision === 'deny') {
@@ -3433,6 +3448,15 @@ export class ActionProxyService {
     toolCall: ToolCallRecord,
     input: JsonObject,
   ): Promise<string | undefined> {
+    const policy = await this.revalidateFinalPolicy(toolCall, input);
+    return typeof policy === 'string' ? policy : undefined;
+  }
+
+  /** Return the final matched rule, including the TTL for this exact approved input. */
+  private async revalidateFinalPolicy(
+    toolCall: ToolCallRecord,
+    input: JsonObject,
+  ): Promise<PolicyEvaluation | string> {
     const decision = validatedActionProxyDecisionForToolCall(toolCall);
     if (toolCall.decisionTrace?.decisionV1 !== undefined && !decision) {
       return 'Final policy revalidation failed because the stored decision-v1 projection is invalid or inconsistent.';
@@ -3494,7 +3518,7 @@ export class ActionProxyService {
     if (toolCall.decision !== 'allow' && toolCall.decision !== 'require_approval') {
       return 'Final policy revalidation failed because the stored decision does not authorize execution.';
     }
-    return undefined;
+    return evaluation;
   }
 
   private approvalReviewFreshness(input: {
@@ -4278,9 +4302,15 @@ function approvalNotificationRecipientsFor(
   return resolvedRecipients.filter((recipient) => authorizedPrincipalIds.has(recipient.principalId));
 }
 
-function requiredPreparedApproval(candidate: PendingApprovalCandidate | undefined): PendingApprovalCandidate {
+function assertApprovalPublished(toolCall: ToolCallRecord, approval: ApprovalRecord | undefined): void {
+  if (!approval && toolCall.decision === 'require_approval') {
+    throw new ConflictError('Approval publication is incomplete. Check the action before resubmitting with a new key.');
+  }
+}
+
+function requiredPendingApproval(candidate: PendingApprovalCandidate | undefined): PendingApprovalCandidate {
   if (!candidate) {
-    throw new ActionContractUnavailableError('Prepared action did not produce a frozen pending approval.');
+    throw new ActionContractUnavailableError('Action did not produce a frozen pending approval.');
   }
   return candidate;
 }

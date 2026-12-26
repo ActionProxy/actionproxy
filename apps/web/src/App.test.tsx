@@ -53,6 +53,24 @@ afterEach(() => {
 });
 
 describe("fixed Community app shell", () => {
+  it("ignores an older request that fails after a successful foreground refresh", async () => {
+    let failInitial: (error: Error) => void = () => {};
+    vi.mocked(fetchDashboardData).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failInitial = reject;
+        }),
+    );
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh probe" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("snapshot-state")).toHaveTextContent("ready"),
+    );
+    await act(async () => failInitial(new Error("Unauthorized")));
+    expect(screen.getByTestId("snapshot-state")).toHaveTextContent("ready");
+    expect(screen.getByTestId("loading-state")).toHaveTextContent("idle");
+    expect(screen.queryByText("Enter access token")).toBeNull();
+  });
   it("renders the fixed Community console at the root", async () => {
     render(<App />);
 

@@ -1,332 +1,218 @@
-# ActionProxy JS SDK
+# ActionProxy JavaScript SDK
 
-Tiny TypeScript client for routing agent tool-call proposals and external-runner grant checks through a local ActionProxy gateway.
+Put `runExternalAction` around a function your application already owns.
+ActionProxy evaluates the proposal. The SDK waits for authorization, consumes
+the single-use grant and passes the **approved input** to your function.
+The credential stays with your runner.
 
-ActionProxy is proxy-first for production-shaped integrations. The SDK submits proposed tool calls, checks status, lists pending approvals, polls until a tool call reaches a terminal state, consumes one-time execution grants before an external runner calls a downstream tool, reports outcomes, and works with governed remediation plans when supported.
-
+| Use | When |
+| --- | --- |
+| [`runExternalAction`](#govern-one-downstream-effect) | This process owns the downstream call. |
+| [`gatedTool`](#submit-without-executing) | An agent loop needs to submit a proposal and inspect the decision. |
+| [`ActionProxyClient`](#inspect-a-call) | A worker needs to save the action ID, poll later or reconcile a result. |
 
 ## Install
 
-This package is the integration client; it does not install or start the
-ActionProxy gateway. Complete the local gateway proof first, then verify and
-install the exact package version:
+This client needs a separate gateway. For the example, use a clean ActionProxy
+source checkout with Node.js 24.23.0 or a later 24.x release and Corepack.
+Stop any demo using port 8787. In one terminal at the checkout root, run
 
-```sh
+```bash
+corepack pnpm install --frozen-lockfile &&
+corepack pnpm dev:proxy
+```
+
+In another terminal at the same root, start the review console.
+
+```bash
+corepack pnpm dev:web
+```
+
+Keep both running on loopback. Local development grants implicit administrator
+access. Use synthetic data on a trusted machine.
+
+In your **application** directory, check the released client. Verify its
+repository, version, integrity and provenance. If the lookup fails, stop and
+check the registry and exact package name.
+
+```bash
 npm view @actionproxy/sdk-js@0.1.1 version dist.integrity repository.url dist.attestations
+```
+
+```bash
 npm install --save-exact @actionproxy/sdk-js@0.1.1
 ```
 
-If the exact registry lookup does not succeed, the release is not available
-yet. Do not substitute an unscoped or similarly named package. Use the reviewed
-source-tarball fallback below.
-
-Start ActionProxy from its separate checkout before running the example. For
-external runner development, use `corepack pnpm dev:proxy`; see the
-[adoption guide](https://github.com/ActionProxy/actionproxy/blob/v0.1.1/docs/ADOPTING.md)
-for the Docker, source, policy, and proof steps.
+The npm release supports Node 22–24. To test the newer recovery behavior,
+use a [source tarball](#source-tarball-fallback) instead. Both packages can
+report the same version.
 
 ## Govern one downstream effect
 
-`runExternalAction` waits for ActionProxy authorization, consumes the exact
-one-time grant, calls the supplied function at most once, and reports the
-outcome. Keep the first callback simulated:
+Save this as `review.mjs` in your application. The callback counts simulated
+sends. No mail account or provider is involved.
 
-```ts
-import { ActionProxyClient, runExternalAction } from '@actionproxy/sdk-js';
+```js
+import { randomUUID } from "node:crypto";
+import { ActionProxyClient, runExternalAction } from "@actionproxy/sdk-js";
 
-const client = new ActionProxyClient({ baseUrl: 'http://127.0.0.1:8787' });
+const client = new ActionProxyClient({ baseUrl: "http://127.0.0.1:8787" });
+let calls = 0;
 
-const governed = await runExternalAction({
-  client,
-  toolName: 'customer.send_update',
-  input: { customerId: 'cus_123', message: 'Your request is ready.' },
-  requestedBy: 'local-developer',
-  agentId: 'consumer-app',
-  idempotencyKey: 'consumer-app:customer-update:1',
-  reason: 'Send the human-reviewed customer update.',
-  execute: async (approvedInput) => ({ simulated: true, approvedInput }),
-});
-
-console.log(governed.toolCall.status, governed.result);
+try {
+  const { toolCall } = await runExternalAction({
+    client,
+    toolName: "gmail.send_email",
+    input: {
+      to: "customer@example.com",
+      subject: "Shipment update",
+      body: "Your replacement ships on Monday.",
+    },
+    requestedBy: "local-developer",
+    agentId: "support-demo",
+    reason: "Review the replacement shipment notice.",
+    idempotencyKey: randomUUID(), // Each demo run is a new proposal.
+    wait: { timeoutMs: 5 * 60_000 },
+    execute: async (approvedInput) => {
+      calls += 1;
+      return { simulated: true, recipient: approvedInput.to };
+    },
+  });
+  console.log(toolCall.id, toolCall.status);
+} catch (error) {
+  console.error(error.toolCall?.status ?? error.message);
+  process.exitCode = 1;
+} finally {
+  console.log("Callback calls:", calls);
+}
 ```
 
-The gateway policy must configure this tool for external execution and exact
-grant consumption. Blocked, rejected, cancelled, expired, replayed, or
-mismatched actions never call `execute`; ambiguous outcomes are never retried
-automatically.
+```bash
+node review.mjs
+```
+
+1. Open [Approvals](http://127.0.0.1:5173/#/approvals). The process waits
+   while the email is pending. Verify the recipient, subject and message.
+2. Choose **Reject**, enter a reason and choose **Confirm rejection**.
+   Expect `rejected`, `Callback calls: 0`
+   and a nonzero exit.
+3. Run `node review.mjs` again. Choose **Approve exact proposal** for the
+   new request. Expect the action ID, `executed` and `Callback calls: 1`.
+   Search [Audit](http://127.0.0.1:5173/#/audit) for that ID and compare
+   the grant consumption with the reported result.
+
+Stop each development process with Ctrl+C when finished.
+
+### Connect your function
+
+Move the original provider call inside `execute`. Validate the final input,
+including any approved edits, and use that argument throughout. Closing over
+the original draft could send a message the reviewer changed. Keep tool names,
+provider credentials and routing under the runner's control. Remove any
+direct path the agent has to the provider.
+
+The helper sends the callback result to the gateway. Return a small JSON
+object, such as a provider operation ID. If validation or delivery throws,
+the SDK reports the error message. Catch both inside `execute` and throw
+a fixed message to keep provider responses and customer data private.
+
+For real work, **persist a key per logical action before submitting**. Supply
+that key as `idempotencyKey`. It travels in the `Idempotency-Key` header.
+An exact replay returns the stored action. A changed request with the same
+key conflicts. A new key can create another effect. Use your provider's own
+idempotency support too.
+
+## Submit without executing
+
+`gatedTool` is a submission helper. Its optional `execute` field is never
+invoked. Use this pattern when another trusted worker handles the grant.
+This TypeScript fragment assumes the `client` above.
+
+```ts
+import { gatedTool } from "@actionproxy/sdk-js";
+
+const search = gatedTool<{ query: string }>({
+  client,
+  toolName: "docs.search",
+  requestedBy: "local-developer",
+  agentId: "support-demo",
+  reason: "Find the replacement policy.",
+  metadata: { actionproxyExecution: "external" },
+});
+
+for (const query of ["replacement policy", "shipping times"]) {
+  const proposal = await search({ query });
+  console.log(proposal.id, proposal.status, proposal.approval?.id);
+}
+```
+
+The agent sees proposal status. Even `authorized` still requires the worker
+to consume the exact grant before dispatch. Caller-provided `requestedBy`,
+`agentId` and metadata do not authenticate a principal.
+
+## Inspect a call
+
+For durable jobs, use `client.submitToolCall` with
+`action.executionMode: "external_grant"` and save the returned `id` before
+waiting. A timeout stops the wait and leaves the proposal in the gateway.
+
+| Question | Client method |
+| --- | --- |
+| What did policy decide? | `getDecisionTrace(id)` |
+| Has a reviewer decided? | `getToolCall(id)` or `waitForToolCall(id, options)` |
+| Did a runner reserve or attempt execution? | `listExecutionAttempts(id)` |
+| Which events belong to the action? | `listAuditEvents({ toolCallId: id })` |
+| Is a follow-up available? | `getRemediationPlan(id)` |
+
+Grant consumption binds the tool, call ID, final input and policy. A failure
+at this step means **stop before dispatch**. For an explicit implementation,
+see the [file runner](https://actionproxy.com/quickstart/#first-real-tool).
+A remediation submitted with `submitRemediation(id)` is a new proposal subject
+to policy and review.
+
+### Recovery in this source checkout
+
+A callback can succeed even if its success report fails. If the callback
+throws, the helper attempts to report `unknown_outcome`. Neither case is
+automatically retried. Compare gateway attempts with downstream records
+before any further action. The following details apply to the source build.
+
+- `ActionProxyWaitTimeoutError` includes `toolCallId` and the last observed
+  status when available. The default 30-second wait includes status reads.
+- `ActionProxyReplayError` extends `ActionProxyExternalActionError`. A
+  completed same-key replay skips the callback. Inspect `toolCall` and the
+  optional `storedResult`, which may be redacted.
+- After dispatch, `ActionProxyExternalActionError.execution` includes
+  `grantId`, `downstreamStatus` and `reportConfirmed`. If both operations
+  failed, `causeError` holds the callback error and `execution.reportingError`
+  holds the reporting error.
+- With `gatedTool` polling enabled, a previous pending approval is preserved
+  as `submittedApproval` after the call leaves the pending state.
 
 ## Source-tarball fallback
 
-To evaluate from a reviewed ActionProxy source checkout or pin its exact local
-artifact, create a tarball:
+From the reviewed ActionProxy checkout after the frozen install, pack the
+SDK. The package builds during packing.
 
-```sh
-corepack pnpm install --frozen-lockfile
-corepack pnpm --filter @actionproxy/sdk-js pack \
-  --out /absolute/path/to/your-app/vendor/actionproxy-sdk-js-0.1.1.tgz
+```bash
+corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.1.1.tgz
 ```
 
-Then install that exact tarball from the consumer repository:
+From your application directory, substitute the actual checkout path.
 
-```sh
-corepack pnpm add ./vendor/actionproxy-sdk-js-0.1.1.tgz
+```bash
+npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.1.1.tgz
 ```
 
-For local workspace development, run the gateway first:
+Record the source revision and archive digest. A local path needs an
+equivalent artifact on every machine that installs the application.
 
-```sh
-corepack pnpm dev
-```
+## Support and security
 
-Machine-readable contracts: [OpenAPI 3.1](https://actionproxy.com/openapi/actionproxy.openapi.json)
-and [policy JSON Schema](https://actionproxy.com/schemas/actionproxy.policy.v1.schema.json).
+[Adoption guide](https://github.com/ActionProxy/actionproxy/blob/main/docs/ADOPTING.md)
+· [Release API](https://actionproxy.com/openapi/actionproxy.openapi.json)
+· [GitHub Issues](https://github.com/ActionProxy/actionproxy/issues)
 
-## Basic Usage
-
-```ts
-import { ActionProxyClient, gatedTool } from '@actionproxy/sdk-js';
-
-type EmailInput = {
-  to: string;
-  subject: string;
-  body: string;
-};
-
-const actionProxy = new ActionProxyClient({
-  baseUrl: 'http://localhost:8787',
-});
-
-const sendEmail = gatedTool<EmailInput>({
-  client: actionProxy,
-  toolName: 'gmail.send_email',
-  agentId: 'demo-agent',
-  requestedBy: 'dev@example.com',
-  reason: (input) => `Send customer email to ${input.to}`,
-  metadata: { actionproxyExecution: 'external' },
-});
-
-const result = await sendEmail({
-  to: 'customer@example.com',
-  subject: 'Update',
-  body: 'Thanks for contacting support.',
-});
-
-if (result.status === 'pending_approval') {
-  console.log(`Waiting for approval ${result.approval?.id}`);
-}
-```
-
-## Client Methods
-
-```ts
-const client = new ActionProxyClient({
-  baseUrl: 'http://localhost:8787',
-});
-
-const submitted = await client.submitToolCall({
-  toolName: 'docs.search',
-  input: { query: 'refund policy' },
-  requestedBy: 'dev@example.com',
-  agentId: 'support-agent',
-  reason: 'Find policy context',
-  metadata: { actionproxyExecution: 'external' },
-}, {
-  idempotencyKey: 'support-run-123:docs-search',
-});
-
-const latest = await client.getToolCall(submitted.id);
-const recent = await client.listToolCalls({ limit: 20, status: 'pending_approval' });
-const pending = await client.listPendingApprovals();
-const decisionTrace = await client.getDecisionTrace(submitted.id);
-const attempts = await client.listExecutionAttempts(submitted.id);
-const remediationPlan = await client.getRemediationPlan(submitted.id);
-
-console.log(latest.status, decisionTrace.decisionV1?.reasonCodes, attempts.length, recent.length, pending.length);
-```
-
-`idempotencyKey` is sent only as the `Idempotency-Key` header. The SDK never embeds it in the action body and never generates a key automatically. Reuse a key only for retries of the exact same logical action; the server scopes it to authenticated tenant state, returns the stored action for an exact replay, and rejects another payload as a conflict.
-
-## External Runner Grant Consumption
-
-External runners should submit with `metadata.actionproxyExecution = "external"`, wait for an authorized terminal state, consume the returned grant, and only then call the downstream tool they already own.
-
-```ts
-const submitted = await client.submitToolCall({
-  toolName: 'gmail.send_email',
-  input: {
-    to: 'customer@example.com',
-    subject: 'Refund update',
-    body: 'Your request is ready to send.',
-  },
-  requestedBy: 'support-agent@example.com',
-  agentId: 'support-agent',
-  reason: 'Send customer response',
-  metadata: { actionproxyExecution: 'external' },
-});
-
-const finalToolCall =
-  submitted.status === 'pending_approval'
-    ? await client.waitForToolCall(submitted.id, { intervalMs: 1000, timeoutMs: 120_000 })
-    : submitted.toolCall;
-
-if (finalToolCall.status !== 'authorized') {
-  throw new Error(`ActionProxy did not authorize execution: ${finalToolCall.status}`);
-}
-
-const result = finalToolCall.result as { grant?: { id: string; policyVersionHash?: string } };
-if (!result.grant) {
-  throw new Error('ActionProxy did not return an execution grant.');
-}
-
-await client.consumeExecutionGrant(result.grant.id, {
-  input: finalToolCall.input,
-  policyVersionHash: result.grant.policyVersionHash,
-  toolCallId: finalToolCall.id,
-  toolName: finalToolCall.toolName,
-});
-
-await existingEmailService.send(finalToolCall.input);
-
-await client.reportExecutionGrantOutcome(result.grant.id, {
-  status: 'succeeded',
-  result: { messageId: 'msg_123' },
-  remediation: {
-    kind: 'compensating_action',
-    status: 'available',
-    reason: 'Send a follow-up correction email if the original message needs remediation.',
-    toolName: 'gmail.send_email',
-    input: {
-      to: finalToolCall.input.to,
-      subject: 'Correction',
-      body: 'Please disregard the previous message.',
-    },
-  },
-});
-```
-
-For the same flow with less boilerplate, use `runExternalAction`:
-
-```ts
-import { ActionProxyClient, runExternalAction } from '@actionproxy/sdk-js';
-
-const client = new ActionProxyClient({ baseUrl: 'http://localhost:8787' });
-
-const result = await runExternalAction({
-  client,
-  toolName: 'gmail.send_email',
-  input: {
-    to: 'customer@example.com',
-    subject: 'Refund update',
-    body: 'Your request is ready to send.',
-  },
-  requestedBy: 'support-agent@example.com',
-  agentId: 'support-agent',
-  idempotencyKey: 'support-run-123:customer-email',
-  reason: 'Send customer response',
-  execute: async (approvedInput) => existingEmailService.send(approvedInput),
-});
-
-console.log(result.toolCall.status, result.result);
-```
-
-The helper does not call `execute` if ActionProxy blocks/rejects the action or if grant consumption fails because of replay, expiry, policy mismatch, or payload hash mismatch.
-
-The helper does not retry downstream execution. `timed_out` and `unknown_outcome` reports remain non-retryable server evidence that requires reconciliation; a same-key submission replay does not create another attempt.
-
-## Governed Remediation
-
-Remediation is a linked follow-up action, not a privileged undo. If a successful outcome includes an available remediation descriptor, the SDK can fetch and submit it through normal ActionProxy policy and approval handling.
-
-```ts
-const plan = await client.getRemediationPlan('toolcall_123');
-
-if (plan.remediation.status === 'available') {
-  const submittedRemediation = await client.submitRemediation('toolcall_123');
-  console.log(submittedRemediation.status, submittedRemediation.approval?.id);
-}
-```
-
-## Polling
-
-```ts
-const submitted = await client.submitToolCall({
-  toolName: 'gmail.send_email',
-  input: {
-    to: 'customer@example.com',
-    subject: 'Refund update',
-    body: 'Your request is being reviewed.',
-  },
-  requestedBy: 'dev@example.com',
-  agentId: 'support-agent',
-  reason: 'Send approved customer follow-up',
-});
-
-const finalToolCall = await client.waitForToolCall(submitted.id, {
-  intervalMs: 1000,
-  timeoutMs: 60_000,
-});
-
-console.log(finalToolCall.status, finalToolCall.result);
-```
-
-## Simple Agent Loop
-
-```ts
-import { ActionProxyClient, gatedTool } from '@actionproxy/sdk-js';
-
-const client = new ActionProxyClient({ baseUrl: 'http://localhost:8787' });
-
-const tools = {
-  searchDocs: gatedTool({
-    client,
-    toolName: 'docs.search',
-    requestedBy: 'demo-agent@example.com',
-    agentId: 'customer-support-demo-agent',
-    reason: 'Find support policy context',
-    metadata: { actionproxyExecution: 'external', demo: 'customer-support-agent' },
-  }),
-  sendEmail: gatedTool({
-    client,
-    toolName: 'gmail.send_email',
-    requestedBy: 'demo-agent@example.com',
-    agentId: 'customer-support-demo-agent',
-    reason: 'Send customer response drafted by the support agent',
-    metadata: { actionproxyExecution: 'external', demo: 'customer-support-agent' },
-  }),
-};
-
-for (const step of [
-  () => tools.searchDocs({ query: 'refund policy for delayed shipment' }),
-  () =>
-    tools.sendEmail({
-      to: 'customer@example.com',
-      subject: 'Refund policy update',
-      body: 'Your delayed shipment qualifies for review.',
-    }),
-]) {
-  const result = await step();
-
-  if (result.status === 'pending_approval') {
-    console.log(`Approval required: ${result.approval?.id}`);
-  } else {
-    console.log(`${result.toolCall.toolName}: ${result.status}`);
-  }
-}
-```
-
-## Notes
-
-- The HTTP server, not the SDK, derives tenant/workspace, actor, source protocol, and environment; evaluates policy; creates canonical hashes and decisions; owns approval and attempt state; and creates/consumes the opaque executor authorization. `requestedBy`, `agentId`, metadata, and action hints remain caller assertions.
-- The SDK exports read-only TypeScript projections for canonical request evidence, decision v1, approval authorization, execution attempts, and minimized executor-authorization evidence. It exports no canonicalizer, hash builder, authorization token/issuer, credential field, or automatic recovery API.
-- `execute` may be passed to `gatedTool` to preserve a future agent-side execution shape, but `gatedTool` does not call it.
-- Unknown tools still require approval by default.
-- Destructive demo tools are denied by policy.
-
-## Support and Security
-
-For usage questions and confirmed non-sensitive defects, use
-[GitHub Issues](https://github.com/ActionProxy/actionproxy/issues). For a
-suspected vulnerability, follow the
-[ActionProxy security policy](https://github.com/ActionProxy/actionproxy/security/policy)
-and do not disclose credentials, exploit details, or other sensitive evidence
-in a public issue.
+Report suspected vulnerabilities through the
+[security policy](https://github.com/ActionProxy/actionproxy/security/policy).
+Keep credentials and sensitive evidence out of public issues.

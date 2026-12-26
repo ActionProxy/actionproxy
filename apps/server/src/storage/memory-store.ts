@@ -44,6 +44,7 @@ import type {
   ContentExposureRecord,
   ListContentExposuresInput,
   ListContentExposuresResult,
+  ListExecutionGrantsFilters,
   ListToolCallsFilters,
   Store,
 } from './store';
@@ -98,7 +99,13 @@ export class MemoryStore implements Store {
   private idempotency = new Map<string, IdempotencyRecord>();
   private observedTools = new Map<string, ObservedToolRecord>();
 
-  async createToolCall(record: ToolCallRecord): Promise<ToolCallRecord> {
+  async createToolCall(record: ToolCallRecord, approval?: ApprovalRecord): Promise<ToolCallRecord> {
+    if (approval) {
+      if (this.toolCalls.has(record.id) || this.approvals.has(approval.id)) {
+        throw new Error('Pending tool call or approval already exists.');
+      }
+      this.approvals.set(approval.id, approval);
+    }
     this.toolCalls.set(record.id, record);
     return record;
   }
@@ -121,6 +128,10 @@ export class MemoryStore implements Store {
 
     if (this.toolCalls.has(input.toolCall.id)) {
       throw new Error(`Tool call already exists without this idempotency reservation: ${input.toolCall.id}`);
+    }
+    if (input.approval) {
+      if (this.approvals.has(input.approval.id)) throw new Error('Approval already exists.');
+      this.approvals.set(input.approval.id, input.approval);
     }
     this.toolCalls.set(input.toolCall.id, input.toolCall);
     this.idempotency.set(key, input.idempotency);
@@ -491,10 +502,15 @@ export class MemoryStore implements Store {
     return this.executionGrants.get(id);
   }
 
-  async listExecutionGrants(filters: { limit?: number; workspaceId?: string } = {}): Promise<ExecutionGrantRecord[]> {
+  async listExecutionGrants(filters: ListExecutionGrantsFilters = {}): Promise<ExecutionGrantRecord[]> {
+    const { before, availableAt } = filters;
     return [...this.executionGrants.values()]
       .filter((grant) => !filters.workspaceId || grant.workspaceId === filters.workspaceId)
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .filter((grant) => !availableAt || (!grant.consumedAt && grant.expiresAt > availableAt))
+      .filter((grant) => !before || grant.createdAt < before.createdAt ||
+        (grant.createdAt === before.createdAt && grant.id < before.id))
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) ||
+        (left.id === right.id ? 0 : left.id < right.id ? 1 : -1))
       .slice(0, filters.limit ?? 100);
   }
 

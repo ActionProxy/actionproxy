@@ -1,0 +1,17 @@
+{
+  "name": "actionproxy-approved-file-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Create a real local file after ActionProxy approval",
+  "engines": {
+    "node": ">=22 <25"
+  },
+  "scripts": {
+    "start": "node approved-file.mjs"
+  },
+  "dependencies": {
+    "@actionproxy/sdk-js": "0.1.1"
+  },
+  "license": "Apache-2.0"
+}

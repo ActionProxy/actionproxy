@@ -174,12 +174,8 @@ export function AgentDemoPanel({
       runs[agentSteps[2]!.id]?.toolCallId,
       proofStartedAt,
     );
-    return (
-      searchCall?.status === "executed" &&
-      (emailCall?.status === "executed" || emailCall?.status === "rejected") &&
-      deleteCall?.status === "blocked"
-    );
-  }, [data, proofStartedAt, runs]);
+    return hasLocalProof(data, searchCall, emailCall, deleteCall, sessionId);
+  }, [data, proofStartedAt, runs, sessionId]);
 
   useEffect(() => {
     if (
@@ -372,6 +368,31 @@ export function AgentDemoPanel({
           />
         ))}
       </div>
+      {!lifecycleComplete &&
+        !nextStep &&
+        !runningAll &&
+        agentSteps.every((step) =>
+          canAdvancePastState(
+            resolveStepState(step, runs, data, proofStartedAt),
+          ),
+        ) && (
+          <p role="status">
+            The current results do not show all three expected decisions. Check
+            the audit events and demo policy before starting a new proof.
+          </p>
+        )}
+      {lifecycleComplete && (
+        <div className="first-tool-next" role="status">
+          <strong>You have seen the control loop. Try a real tool next.</strong>
+          <p>
+            Create a local file after review, then connect your own function or
+            MCP server.
+          </p>
+          <a className="button-link" href="#/connect">
+            Connect your first real tool
+          </a>
+        </div>
+      )}
     </section>
   );
 }
@@ -470,6 +491,51 @@ function StatusPill({ state }: { state: StepState }) {
     running: "Running",
   };
   return <span className={`agent-status ${state}`}>{labelByState[state]}</span>;
+}
+
+export function hasLocalProof(
+  data: DashboardData,
+  search?: ToolCallRecord,
+  email?: ToolCallRecord,
+  deletion?: ToolCallRecord,
+  sessionId?: string,
+): boolean {
+  if (!search || !email || !deletion) return false;
+  const calls = [search, email, deletion];
+  if (
+    calls.some(
+      (call, index) =>
+        call.toolName !== agentSteps[index]!.toolName ||
+        call.metadata.demo !== "customer-support-agent" ||
+        call.metadata.visualStep !== agentSteps[index]!.id ||
+        call.metadata.demoQuickstartSessionId !== sessionId,
+    )
+  )
+    return false;
+  const count = (call: ToolCallRecord, type: string) =>
+    data.auditEvents.filter(
+      (event) => event.toolCallId === call.id && event.type === type,
+    ).length;
+  const approved = email.status === "executed";
+  return (
+    search.status === "executed" &&
+    search.decision === "allow" &&
+    count(search, "policy.allow") === 1 &&
+    count(search, "tool_call.executed") === 1 &&
+    email.decision === "require_approval" &&
+    (approved || email.status === "rejected") &&
+    count(email, "policy.require_approval") === 1 &&
+    count(email, "approval.created") === 1 &&
+    count(email, "approval.approved") === Number(approved) &&
+    count(email, "approval.rejected") === Number(!approved) &&
+    count(email, "execution.attempt_dispatched") === Number(approved) &&
+    count(email, "tool_call.executed") === Number(approved) &&
+    deletion.decision === "deny" &&
+    deletion.status === "blocked" &&
+    count(deletion, "policy.deny") === 1 &&
+    count(deletion, "execution.attempt_dispatched") === 0 &&
+    count(deletion, "tool_call.executed") === 0
+  );
 }
 
 function findLiveToolCall(
@@ -679,6 +745,9 @@ function clearOtherDemoRunStorage(activeStorageKey: string) {
       if (
         key &&
         key !== activeStorageKey &&
+        !quickstartSessionIdPattern.test(
+          key.slice(demoRunsStoragePrefix.length + 1),
+        ) &&
         (key === demoRunsStoragePrefix ||
           key.startsWith(`${demoRunsStoragePrefix}.`))
       ) {

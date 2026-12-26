@@ -133,6 +133,22 @@ describe('Community integration routes', () => {
     });
   });
 
+  it('rejects dot segments as MCP profile names', async () => {
+    app = await makeApp();
+    for (const id of ['.', '..', '%2e%2e']) {
+      const response = await app.inject({
+        method: 'PUT',
+        payload: {
+          actionproxy: { baseUrl: 'http://127.0.0.1:8787' },
+          server: { name: 'demo', command: 'node' },
+        },
+        url: '/v1/integrations/mcp-wrapper/profiles/' + id,
+      });
+      // URL parsing can normalize a dot segment before the route is matched.
+      expect([400, 404]).toContain(response.statusCode);
+    }
+  });
+
   it('saves an MCP wrapper profile and serves generated YAML', async () => {
     app = await makeApp();
 

@@ -16,7 +16,9 @@ export async function registerAuditRoutes(
 ): Promise<void> {
   app.get('/v1/audit', async (request, reply) => {
     const auth = requireScope(authContext(request), 'audit:read');
-    const query = auditQuerySchema.parse(request.query);
+    const parsed = auditQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_audit_query', message: parsed.error.message });
+    const query = parsed.data;
     const events = await auditStore.list(query.limit ?? 100, {
       from: query.from,
       to: query.to,
@@ -35,7 +37,9 @@ export async function registerAuditRoutes(
 
   app.get('/v1/audit/export', async (request, reply) => {
     const auth = requireScope(authContext(request), 'audit:read');
-    const query = auditExportQuerySchema.parse(request.query);
+    const parsed = auditExportQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_audit_query', message: parsed.error.message });
+    const query = parsed.data;
     const events = await auditStore.list('all', {
       from: query.from,
       to: query.to,
@@ -65,9 +69,11 @@ export async function registerAuditRoutes(
     };
   });
 
-  app.get('/v1/audit/verify', async (request) => {
+  app.get('/v1/audit/verify', async (request, reply) => {
     const auth = requireScope(authContext(request), 'audit:read');
-    const query = z.object({ limit: z.coerce.number().min(1).max(10000).optional() }).parse(request.query);
+    const parsed = auditVerifyQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_audit_query', message: parsed.error.message });
+    const query = parsed.data;
     const result = await verifyAuditStore(auditStore, query.limit ?? 10_000);
     void telemetry.recordLifecycle('audit.verify', {
       'audit.checked': result.checked,
@@ -83,13 +89,17 @@ const isoDateStringSchema = z.string().refine((value) => !Number.isNaN(Date.pars
   message: 'Expected an ISO date string.',
 });
 
+const auditVerifyQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(10000).optional(),
+}).strict();
+
 const auditQueryBaseSchema = z.object({
   format: z.enum(['json', 'siem']).optional(),
   from: isoDateStringSchema.optional(),
-  limit: z.coerce.number().min(1).max(5000).optional(),
+  limit: z.coerce.number().int().min(1).max(5000).optional(),
   toolCallId: z.string().min(1).optional(),
   to: isoDateStringSchema.optional(),
-});
+}).strict();
 
 const validAuditRange = {
   message: '`from` must be before or equal to `to`.',

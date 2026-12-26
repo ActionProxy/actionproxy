@@ -1,8 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { on, once } from 'node:events';
 import fs from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
+import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -58,7 +63,7 @@ const expectedPackageFiles = [
 ];
 
 describe('independently packed npm artifacts', () => {
-  it('installs SDK and MCP tarballs into an isolated consumer and exercises their public surfaces', () => {
+  it('installs SDK and MCP tarballs into an isolated consumer and exercises their public surfaces', async () => {
     const temporaryRoot = fs.mkdtempSync(
       path.join(os.tmpdir(), 'actionproxy-package-consumer-'),
     );
@@ -113,6 +118,8 @@ describe('independently packed npm artifacts', () => {
           'servers:',
           '  fixture:',
           `    command: ${JSON.stringify(process.execPath)}`,
+          '    args: ["./fixture.mjs"]',
+          '    stdioFraming: newline',
           '',
         ].join('\n'),
         'utf8',
@@ -245,11 +252,143 @@ describe('independently packed npm artifacts', () => {
         ok: true,
         version: 'actionproxy.tool-plane-report.v1',
       });
+      // Exercise the installed CLI independently of the wrapper's own framing
+      // helpers. The pipe closes after the requests, so a leaked child hangs.
+      fs.writeFileSync(path.join(consumerDirectory, 'fixture.mjs'), `
+        import { createInterface } from 'node:readline';
+        for await (const line of createInterface({ input: process.stdin })) {
+          const { id, method } = JSON.parse(line);
+          if (id === undefined) continue;
+          const result = method === 'initialize'
+            ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+            : { tools: [{ name: 'fixture.search', inputSchema: { type: 'object' } }] };
+          console.log(JSON.stringify({ id, jsonrpc: '2.0', result }));
+        }
+      `);
+      const host = spawnSync(process.execPath, [
+        'node_modules/@actionproxy/mcp-wrapper/dist/index.js', 'wrap', '--config', configPath,
+      ], {
+        cwd: consumerDirectory,
+        encoding: 'utf8',
+        timeout: 10_000,
+        input: [
+          '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"host","version":"1"}}}',
+          '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+          '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+          '',
+        ].join('\n'),
+      });
+      expect(host.error).toBeUndefined();
+      expect(host.status, host.stderr).toBe(0);
+      expect(host.stdout.endsWith('\n')).toBe(true);
+      expect(host.stdout.trimEnd().split('\n').map((line) => JSON.parse(line))).toMatchObject([
+        { id: 0, result: { protocolVersion: '2025-06-18' } },
+        { id: 1, result: { tools: [{ name: 'fixture.search' }] } },
+      ]);
+      await verifyTunnelProfile(consumerDirectory);
     } finally {
       fs.rmSync(temporaryRoot, { force: true, recursive: true });
     }
   }, 120_000);
 });
+
+// Exercise the launcher's actual profile and its Content-Length demo child.
+// Stand in for Docker, the newline IOTransport host and the local HTTP gateway.
+async function verifyTunnelProfile(consumerDirectory: string) {
+  const launcher = await import(new URL('../../../scripts/first-run.mjs', import.meta.url).href);
+  const project = 'actionproxy-first-run-0123456789';
+  const command = launcher.mcpCommand(project).split(' ') as string[];
+  expect(command).toEqual([
+    'docker', 'compose', '--project-name', project, '-f', 'docker-compose.yml',
+    'exec', '-T', 'actionproxy', 'node', 'packages/mcp-wrapper/dist/index.js',
+    'wrap', '--config', 'examples/chatgpt-tunnel/actionproxy.mcp.yaml',
+  ]);
+  const gateway = createServer();
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  const address = gateway.address();
+  if (!address || typeof address === 'string') throw new Error('Missing test gateway port');
+  const signal = AbortSignal.timeout(10_000);
+  const requests = on(gateway, 'request', { signal });
+  const origin = randomUUID();
+  const cli = path.join(consumerDirectory, 'node_modules/@actionproxy/mcp-wrapper/dist/index.js');
+  const child = spawn(process.execPath, [cli, ...command.slice(11)], {
+    cwd: repositoryRoot,
+    env: {
+      PATH: path.dirname(process.execPath),
+      ACTIONPROXY_BASE_URL: `http://127.0.0.1:${address.port}`,
+      ACTIONPROXY_QUICKSTART_ORIGIN_TOKEN: origin,
+    },
+    timeout: 10_000,
+  });
+  const closed = once(child, 'close');
+  const stderr = text(child.stderr);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const write = (method: string, id?: number, params?: object) =>
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  const read = async (id: number) => {
+    const line = await lines.next();
+    if (line.done) throw new Error(`Wrapper exited before reply ${id}: ${await stderr}`);
+    const reply = JSON.parse(line.value);
+    expect(reply).toMatchObject({ jsonrpc: '2.0', id, result: expect.any(Object) });
+    return reply.result;
+  };
+  const request = async (url: string, method = 'POST') => {
+    const [req, res] = (await requests.next()).value as [IncomingMessage, ServerResponse];
+    expect([req.method, req.url]).toEqual([method, url]);
+    expect(req.headers['x-actionproxy-quickstart-origin-token']).toBe(origin);
+    const body = JSON.parse((await text(req)) || '{}');
+    return { body, reply: (data: object) => res.end(JSON.stringify(data)) };
+  };
+  try {
+    write('initialize', 0, {
+      protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' },
+    });
+    expect(await read(0)).toMatchObject({ protocolVersion: '2025-06-18', capabilities: { tools: {} } });
+    write('notifications/initialized');
+    write('tools/list', 1);
+    expect((await read(1)).tools.map(({ name }: { name: string }) => name)).toEqual(launcher.EXPECTED_DEMO_TOOLS);
+
+    const toolName = 'gmail.send_email';
+    const input = { to: 'demo@example.invalid', subject: 'Test', body: 'Mock only' };
+    write('tools/call', 2, { name: toolName, arguments: input });
+    const submit = await request('/v1/mcp/tool-calls');
+    expect(submit.body).toMatchObject({
+      agentId: 'actionproxy-chatgpt-tunnel-demo', input, toolName,
+      metadata: { mcpServer: 'chatgpt-tunnel-demo' },
+    });
+    const pending = { id: 'email', status: 'pending_approval', input };
+    submit.reply({ ...pending, toolCall: pending, approval: { id: 'review', status: 'pending' } });
+    const poll = await request('/v1/mcp/tool-calls/email', 'GET');
+    // The pending call must not finish or block other protocol messages.
+    write('ping', 3);
+    expect(await read(3)).toEqual({});
+    poll.reply({ ...pending, status: 'authorized', policyVersionHash: 'policy',
+      result: { externalExecution: true, grant: { id: 'grant', policyVersionHash: 'policy' }, ok: true } });
+    const consume = await request('/v1/execution-grants/grant/consume');
+    expect(consume.body).toEqual({ input, toolName, policyVersionHash: 'policy', toolCallId: 'email' });
+    consume.reply({});
+    const outcome = await request('/v1/execution-grants/grant/outcome');
+    expect(outcome.body.status).toBe('succeeded');
+    outcome.reply({});
+    const result = await read(2);
+    expect(result).toEqual(outcome.body.result);
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ ok: true, tool: toolName, to: input.to });
+
+    write('tools/call', 4, { name: 'dangerous.delete_customer', arguments: { customerId: 'test' } });
+    const deny = await request('/v1/mcp/tool-calls');
+    expect(deny.body.toolName).toBe('dangerous.delete_customer');
+    deny.reply({ id: 'delete', status: 'blocked', decision: 'deny', toolCall: { id: 'delete', status: 'blocked' } });
+    expect(await read(4)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('blocked') }] });
+    child.stdin.end();
+    expect(await closed).toEqual([0, null]);
+  } finally {
+    child.kill();
+    await requests.return?.();
+    gateway.closeAllConnections();
+    gateway.close();
+  }
+}
 
 interface PackReport {
   files: Array<{ path: string }>;
