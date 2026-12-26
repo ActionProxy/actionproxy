@@ -15,7 +15,7 @@ overrides:
   "nanoid": "3.3.18"
   "postcss": "8.5.23"
   "source-map-js": "1.2.2"
-  "vite": "6.4.5"
+  "vite": "6.4.6"
   "ws": "8.23.0"
   "tsup>esbuild": "^0.28.1"
 

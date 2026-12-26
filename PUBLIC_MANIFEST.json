@@ -118,7 +118,7 @@
     {
       "mode": "100644",
       "path": "apps/server/package.json",
-      "sha256": "de3179b350f6b954ebc488775ef201ca88e2663c322bb88c2107328193aa87c7"
+      "sha256": "8e2e44da8a0520dff12dad9eec824c2dcd9ded3a9c23d1be9cd53962632aeabf"
     },
     {
       "mode": "100644",
@@ -993,7 +993,7 @@
     {
       "mode": "100644",
       "path": "apps/web/package.json",
-      "sha256": "052c85a708a5e8376d3a98494685b2b8d7321f1a1f5ec9afa01d8d7e22e30af4"
+      "sha256": "513e8c392843b1759a2dab2b3af37f7c5447cc2f6d069a06516d095aaf68120b"
     },
     {
       "mode": "100644",
@@ -1773,12 +1773,12 @@
     {
       "mode": "100644",
       "path": "pnpm-lock.yaml",
-      "sha256": "fa6d3a1b4392b3bbb7ba5e72ae530c21bb3788f8f2318790b113581bcb91ba8c"
+      "sha256": "9344ddff5e0ed15599d731c4388efbe8934aad3181eab04d4ba48876f2df1f7b"
     },
     {
       "mode": "100644",
       "path": "pnpm-workspace.yaml",
-      "sha256": "278014515dd17263d348360a7b91049853aa845cdf826c68f1bb7cb2cac296a7"
+      "sha256": "cbf4ac9fb6a90ced536dbfd12ec89200e06449b3e97dd6e5235346ba42d0352d"
     },
     {
       "mode": "100644",
