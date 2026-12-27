@@ -993,7 +993,7 @@
     {
       "mode": "100644",
       "path": "apps/web/package.json",
-      "sha256": "592d4d02d9376ee56b375926894e3b037fc3df7056f9b9b3dfd4ebca0e57d238"
+      "sha256": "368aa5daa30563768bdf419e94e04f16a2d1930a0fc9f283bc8623c3e82c155e"
     },
     {
       "mode": "100644",
@@ -1773,7 +1773,7 @@
     {
       "mode": "100644",
       "path": "pnpm-lock.yaml",
-      "sha256": "b34268fc83eee4dd84c1421b37e1899eba2f8168bde58939a84e5bf2a729d471"
+      "sha256": "d8fbfedfc94820459d571208305be1ed02645b60284dffa4dbe72256fe7a0c01"
     },
     {
       "mode": "100644",
