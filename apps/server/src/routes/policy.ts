@@ -4,6 +4,7 @@ import YAML from 'yaml';
 import { z } from 'zod';
 import { evaluatePolicy } from '../policy/evaluate-policy';
 import { parsePolicy } from '../policy/load-policy';
+import { hashPolicy } from '../policy/policy-provider';
 import type { PolicyManager } from '../policy/policy-manager';
 import { tracePolicyForSubmit, type PolicyDecisionTrace } from '../policy/policy-trace';
 import { communityPolicyPresets } from '../policy/presets';
@@ -14,12 +15,12 @@ import {
   type PolicyFile,
   type PolicyRule,
 } from '../policy/policy-types';
-import { hashJson, sha256Hex } from '../security/crypto';
+import { sha256Hex } from '../security/crypto';
 import { requireScope } from '../security/scopes';
 import type { ApproverDirectoryService } from '../services/approver-directory';
 import type { PolicyDetectorService } from '../services/policy-detector';
 import type { AuditStore } from '../storage/audit-store';
-import { authContext } from './route-utils';
+import { authContext, rejectAmbiguousJson } from './route-utils';
 
 export interface PolicySummaryRule {
   approval: PolicyRule['approval'];
@@ -146,8 +147,7 @@ const policySimulationSchema = z.object({
   toolName: z.string().min(1),
 });
 
-// Wildcard precedence depends on insertion order. A sorted policy hash would
-// miss a reorder, so bind the precondition to the complete JSON representation.
+// Strong ETags bind the entire representation, including cosmetic reordering.
 function policyETag(policy: PolicyFile): string {
   return `"${sha256Hex(JSON.stringify(policy))}"`;
 }
@@ -189,7 +189,7 @@ export async function registerPolicyRoutes(
     };
   });
 
-  app.post('/v1/policy/simulate', async (request, reply) => {
+  app.post('/v1/policy/simulate', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const parsed = policySimulationSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
@@ -199,7 +199,7 @@ export async function registerPolicyRoutes(
 
     try {
       const policy = hasDraftPolicy ? parsePolicySimulationDraft(parsed.data.policy, parsed.data.policyYaml) : policyManager.getPolicy();
-      const policyVersionHash = hashJson(policy);
+      const policyVersionHash = hashPolicy(policy);
       const trace = await tracePolicyForSubmit({
         approverDirectory: options.approverDirectory,
         auth,
@@ -236,25 +236,41 @@ export async function registerPolicyRoutes(
     }
   });
 
-  app.put('/v1/policy', async (request, reply) => {
+  app.put('/v1/policy', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'policy:write');
+    let nextPolicy: PolicyFile;
     try {
-      const nextPolicy = parsePolicy(request.body);
+      nextPolicy = parsePolicy(request.body);
       await options.approverDirectory?.validatePolicy(nextPolicy, auth.workspaceId);
-      const previousPolicy = policyManager.getPolicy();
-      // Keep the check and synchronous replacement together, after async validation.
-      const ifMatch = request.headers['if-match'];
-      if (ifMatch !== undefined && ifMatch.trim() !== '*') {
-        const current = policyETag(previousPolicy);
-        if (!ifMatch.split(',').some((tag) => tag.trim() === current)) {
-          return reply.status(412).send({
-            error: 'policy_changed',
-            message: 'The policy changed. Reload it and review your changes before saving again.',
-          });
-        }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.status(400).send({ error: 'invalid_policy', message });
+    }
+
+    const previousPolicy = policyManager.getPolicy();
+    // Keep the check and synchronous replacement together, after async validation.
+    const ifMatch = request.headers['if-match'];
+    if (ifMatch !== undefined && ifMatch.trim() !== '*') {
+      const current = policyETag(previousPolicy);
+      if (!ifMatch.split(',').some((tag) => tag.trim() === current)) {
+        return reply.status(412).send({
+          error: 'policy_changed',
+          message: 'The policy changed. Reload it and review your changes before saving again.',
+        });
       }
-      const previousPatterns = Object.keys(previousPolicy.tools);
-      const policy = structuredClone(policyManager.replacePolicy(nextPolicy));
+    }
+    const previousPatterns = Object.keys(previousPolicy.tools);
+    let policy: PolicyFile;
+    try {
+      policy = structuredClone(policyManager.replacePolicy(nextPolicy));
+    } catch {
+      return reply.status(500).send({
+        error: 'policy_write_failed',
+        message: 'Policy unchanged. Check free space and write access to the policy file and its directory.',
+      });
+    }
+
+    try {
       const nextPatterns = Object.keys(policy.tools);
       await options.policyDetector?.refreshPolicyCoverage(policy, auth.workspaceId);
 
@@ -274,9 +290,11 @@ export async function registerPolicyRoutes(
       });
 
       return { policy, summary: summarizePolicy(policy) };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return reply.status(400).send({ error: 'invalid_policy', message });
+    } catch {
+      return reply.status(500).send({
+        error: 'policy_applied_incompletely',
+        message: 'The new policy is active. Reload it and inspect audit storage and policy coverage before making further changes.',
+      });
     }
   });
 }

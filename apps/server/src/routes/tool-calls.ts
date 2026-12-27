@@ -1,21 +1,18 @@
-import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ActionProxyService } from '../services/action-gate';
-import type { ActionEnvelope, ActionReceiptRecord, PolicyDecision, RemediationDescriptor, RemediationPlan, ToolCallRecord, ToolCallStatus } from '../models';
+import type { PolicyDecision, RemediationPlan, ToolCallRecord, ToolCallStatus } from '../models';
 import {
-  redactJsonObject,
-  redactJsonObjectAtPath,
-  redactReceiptSignature,
-  redactToolCallResult,
+  redactPolicyEvidence,
+  redactReceipt,
+  redactRemediation,
+  redactToolCall,
   type RedactionOptions,
 } from '../security/redaction';
 import { requireScope } from '../security/scopes';
-import { authContext, headerValue, mapKnownError } from './route-utils';
-import { assertNoDuplicateJsonKeys, DuplicateJsonKeyError } from '../contracts/action-request';
+import { authContext, headerValue, mapKnownError, rejectAmbiguousJson } from './route-utils';
 import { safeEqual, sha256Hex } from '../security/crypto';
 import { deriveInfluenceScopeId, parseMcpWrapperSessionId } from '../security/influence-scope';
-import { isModelVisibleResultWithheld, WITHHELD_MODEL_RESULT_MESSAGE } from '../security/result-visibility';
 
 const submitToolCallSchema = z.object({
   toolName: z.string().min(1),
@@ -95,9 +92,11 @@ export async function registerToolCallRoutes(
     quickstart?: { originToken: string; sessionId: string };
   } = {},
 ): Promise<void> {
-  app.get('/v1/tool-calls', async (request) => {
+  app.get('/v1/tool-calls', async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
-    const query = listToolCallsQuerySchema.parse(request.query);
+    const parsed = listToolCallsQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
+    const query = parsed.data;
     const toolCalls = await actionProxy.listToolCalls({
       decision: query.decision as PolicyDecision | undefined,
       limit: query.limit ?? 100,
@@ -116,12 +115,16 @@ export async function registerToolCallRoutes(
       return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
     }
 
+    const idempotencyKey = headerValue(request.headers['idempotency-key']);
+    if (idempotencyKey !== undefined && !idempotencyKey.trim()) {
+      return reply.status(400).send({ error: 'invalid_request', message: 'Idempotency-Key cannot be empty.' });
+    }
     try {
       const result = await actionProxy.submitToolCall(
         stripReservedQuickstartOrigin(parsed.data),
         {
           auth,
-          idempotencyKey: headerValue(request.headers['idempotency-key']),
+          idempotencyKey,
           ingress: {
             environment: options.environment ?? 'local',
             protocol: 'actionproxy_http',
@@ -293,13 +296,13 @@ export async function registerToolCallRoutes(
     const auth = requireScope(authContext(request), 'tool_call:read');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     try {
-      return await actionProxy.getDecisionTrace(params.id, auth);
+      return redactPolicyEvidence(await actionProxy.getDecisionTrace(params.id, auth), redaction);
     } catch (error) {
       return mapKnownError(reply, error);
     }
   });
 
-  app.post('/v1/tool-calls/:id/remediation', async (request, reply) => {
+  app.post('/v1/tool-calls/:id/remediation', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:submit');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const parsed = submitRemediationSchema.safeParse(request.body ?? {});
@@ -307,10 +310,14 @@ export async function registerToolCallRoutes(
       return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
     }
 
+    const idempotencyKey = headerValue(request.headers['idempotency-key']);
+    if (idempotencyKey !== undefined && !idempotencyKey.trim()) {
+      return reply.status(400).send({ error: 'invalid_request', message: 'Idempotency-Key cannot be empty.' });
+    }
     try {
       const result = await actionProxy.submitRemediation(params.id, parsed.data, {
         auth,
-        idempotencyKey: headerValue(request.headers['idempotency-key']),
+        idempotencyKey,
       });
       return {
         ...toToolCallResponse(result, redaction),
@@ -369,30 +376,6 @@ function withVerifiedMcpQuickstartOrigin(
   return { ...sanitized, metadata };
 }
 
-export async function rejectAmbiguousJson(request: { headers: Record<string, unknown> }, _reply: unknown, payload: AsyncIterable<unknown>) {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of payload) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    length += buffer.byteLength;
-    if (length > 1024 * 1024) throw httpBodyError(413, 'Request body is too large.');
-    chunks.push(buffer);
-  }
-  const body = Buffer.concat(chunks);
-  const contentType = String(request.headers['content-type'] ?? '').toLowerCase();
-  if (contentType.includes('application/json')) {
-    try {
-      assertNoDuplicateJsonKeys(body.toString('utf8'));
-    } catch (error) {
-      if (error instanceof DuplicateJsonKeyError) throw httpBodyError(400, error.message);
-      // Fastify's JSON parser remains authoritative for ordinary syntax errors.
-    }
-  }
-  const replacement = Readable.from([body]) as Readable & { receivedEncodedLength?: number };
-  replacement.receivedEncodedLength = body.byteLength;
-  return replacement;
-}
-
 function isHeaderSafeTransportRequestId(value: string | undefined): value is string {
   return Boolean(
     value &&
@@ -400,10 +383,6 @@ function isHeaderSafeTransportRequestId(value: string | undefined): value is str
     Buffer.byteLength(value, 'utf8') <= 512 &&
     !/[\u0000-\u001f\u007f]/u.test(value),
   );
-}
-
-function httpBodyError(statusCode: number, message: string): Error {
-  return Object.assign(new Error(message), { statusCode });
 }
 
 function toToolCallResponse(result: Awaited<ReturnType<ActionProxyService['submitToolCall']>>, redaction: RedactionOptions) {
@@ -426,36 +405,6 @@ function toToolCallResponse(result: Awaited<ReturnType<ActionProxyService['submi
   };
 }
 
-function redactToolCall<T extends ToolCallRecord>(
-  toolCall: T,
-  redaction: RedactionOptions,
-): T {
-  const withholdModelResult = isModelVisibleResultWithheld(toolCall);
-  return {
-    ...toolCall,
-    actionEnvelope: redactActionEnvelope(toolCall, redaction),
-    input: redactJsonObjectAtPath(toolCall.input, 'input', redaction),
-    metadata: redactJsonObject(toolCall.metadata, redaction),
-    error: withholdModelResult ? WITHHELD_MODEL_RESULT_MESSAGE : toolCall.error,
-    result: withholdModelResult
-      ? undefined
-      : isJsonObject(toolCall.result)
-        ? redactToolCallResult(toolCall.result, redaction)
-        : toolCall.result,
-  };
-}
-
-function redactActionEnvelope(
-  toolCall: { actionEnvelope?: { input: Record<string, unknown> } },
-  redaction: RedactionOptions,
-) {
-  if (!toolCall.actionEnvelope) return undefined;
-  return {
-    ...toolCall.actionEnvelope,
-    input: redactJsonObjectAtPath(toolCall.actionEnvelope.input, 'input', redaction),
-  };
-}
-
 function redactRemediationPlan(plan: RemediationPlan, redaction: RedactionOptions): RemediationPlan {
   return {
     ...plan,
@@ -463,37 +412,6 @@ function redactRemediationPlan(plan: RemediationPlan, redaction: RedactionOption
     receipt: plan.receipt ? redactReceipt(plan.receipt, redaction, plan.originalToolCall.resultWithheld) : undefined,
     relatedToolCalls: plan.relatedToolCalls.map((toolCall) => redactToolCall(toolCall, redaction)),
     remediation: redactRemediation(plan.remediation, redaction),
-  };
-}
-
-function redactReceipt(
-  receipt: ActionReceiptRecord,
-  redaction: RedactionOptions,
-  resultWithheld = false,
-): ActionReceiptRecord {
-  const safeReceipt = redactReceiptSignature(receipt, redaction);
-  if (!receipt.outcome) return safeReceipt;
-  return {
-    ...safeReceipt,
-    outcome: {
-      ...receipt.outcome,
-      error: resultWithheld && receipt.outcome.error ? WITHHELD_MODEL_RESULT_MESSAGE : receipt.outcome.error,
-      remediation: receipt.outcome.remediation ? redactRemediation(receipt.outcome.remediation, redaction) : undefined,
-      result: resultWithheld
-        ? undefined
-        : receipt.outcome.result
-          ? redactJsonObject(receipt.outcome.result, redaction)
-          : undefined,
-    },
-  };
-}
-
-function redactRemediation(remediation: RemediationDescriptor, redaction: RedactionOptions): RemediationDescriptor {
-  return {
-    ...remediation,
-    evidence: remediation.evidence ? redactJsonObject(remediation.evidence, redaction) : undefined,
-    input: remediation.input ? redactJsonObject(remediation.input, redaction) : undefined,
-    metadata: remediation.metadata ? redactJsonObject(remediation.metadata, redaction) : undefined,
   };
 }
 

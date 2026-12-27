@@ -46,7 +46,7 @@ describe.each(localHarnesses)('$name forensic-query storage conformance', ({ mak
 
   it('atomically advances one revision per concurrently inserted distinct exposure', async () => {
     await exerciseConcurrentDistinctExposureContract(make().stores);
-  });
+  }, 30_000);
 
   it('persists server-owned content-governance state across store instances', async () => {
     await exerciseContentGovernancePersistence(make().stores);

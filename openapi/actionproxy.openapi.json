@@ -1940,6 +1940,7 @@
                 "consumed",
                 "expired",
                 "failed",
+                "stale",
                 "waiting"
               ],
               "type": "string"
@@ -5039,6 +5040,7 @@
         "type": "object"
       },
       "ApproveApproval": {
+        "additionalProperties": false,
         "properties": {
           "approvalNonce": {
             "minLength": 1,
@@ -5062,6 +5064,7 @@
           "inputDecision": {
             "oneOf": [
               {
+                "additionalProperties": false,
                 "properties": {
                   "mode": {
                     "const": "original"
@@ -5073,6 +5076,7 @@
                 "type": "object"
               },
               {
+                "additionalProperties": false,
                 "properties": {
                   "input": {
                     "additionalProperties": true,

@@ -20,6 +20,16 @@ The tested contract is intentionally narrow:
 
 ActionProxy does not currently claim a multi-process audit-chain writer guarantee for multiple server processes appending to the same backend. Use a single audit writer/server process for the community release unless an external deployment layer provides stronger serialization.
 
+The built-in stores close the pending call in the same write as approval
+rejection, cancellation or expiry. The dispatch write rechecks expiry under
+the lock. Postgres uses the database wall clock at that point, including
+time spent waiting. Keep the gateway and database clocks synchronized.
+
+The audit log is a separate write. An unavailable sink can cause a request
+to fail even when an action succeeded. [Check the attempt and downstream
+state](TROUBLESHOOTING.md#a-request-timed-out-or-the-runner-stopped)
+before retrying. Never edit a stored event to fill a gap.
+
 ## Memory
 
 ```bash
@@ -29,6 +39,9 @@ ACTIONPROXY_APPROVER_DIRECTORY_PATH=.actionproxy/approver-directory.local.json
 
 This is the source-development default. Tool-call and approval state is in
 memory. Audit events continue to append to `.actionproxy/audit.jsonl`.
+JSONL reuses the last serialized event for ordinary same-process appends.
+Verification still reads the file. A damaged or incomplete line can stop
+reads and further chained writes. Preserve a copy for investigation.
 
 The approver directory is the exception: ActionProxy persists approver users and groups to `ACTIONPROXY_APPROVER_DIRECTORY_PATH` even in memory mode. The default path is `.actionproxy/approver-directory.local.json`. The file is written with atomic replacement and restrictive local file permissions where the filesystem supports them, so local approver identities, Slack IDs, Telegram IDs, and notification routing do not disappear on every dev-server restart.
 

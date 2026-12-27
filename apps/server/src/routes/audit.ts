@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AuditEvent } from '../models';
 import { verifyAuditStore } from '../security/audit-chain';
-import { redactJsonObject, redactToolCallResult, type RedactionOptions } from '../security/redaction';
+import { redactPolicyEvidence, redactToolCallResult, type RedactionOptions } from '../security/redaction';
 import { requireScope } from '../security/scopes';
 import type { AuditStore } from '../storage/audit-store';
 import { noopTelemetry, type TelemetryRecorder } from '../telemetry/telemetry';
@@ -85,9 +85,11 @@ export async function registerAuditRoutes(
   });
 }
 
-const isoDateStringSchema = z.string().refine((value) => !Number.isNaN(Date.parse(value)), {
-  message: 'Expected an ISO date string.',
-});
+// All stores compare normalized UTC timestamp strings. Comparing the raw
+// query strings would invert some offset ranges and drop exact boundaries.
+const isoDateStringSchema = z.union([z.iso.date(), z.iso.datetime({ offset: true })])
+  .refine((value) => Number.isFinite(Date.parse(value)), 'Expected an ISO date or timestamp.')
+  .transform((value) => new Date(value).toISOString());
 
 const auditVerifyQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(10000).optional(),
@@ -118,9 +120,20 @@ function visibleAuditEvents(
   scopes: string[],
   redaction: RedactionOptions,
 ): AuditEvent[] {
+  // Approval events and the submitted envelope carry copies of the same
+  // arguments. Apply input paths to each copy before either export format.
+  const fields = [...(redaction.fields ?? [])];
+  for (const name of redaction.fields ?? []) {
+    if (!name.trim().startsWith('input.')) continue;
+    const suffix = name.trim().slice('input'.length);
+    for (const root of ['actionEnvelope.input', 'originalInput', 'editedInput', 'remediation.input']) {
+      fields.push(root + suffix);
+    }
+  }
+  const options = { ...redaction, fields };
   return events
     .filter((event) => !event.workspaceId || event.workspaceId === workspaceId || scopes.includes('*'))
-    .map((event) => redactAuditEvent(event, redaction));
+    .map((event) => redactAuditEvent(event, options));
 }
 
 function auditExportFilename(exportedAt: string, extension: 'json' | 'ndjson'): string {
@@ -128,7 +141,7 @@ function auditExportFilename(exportedAt: string, extension: 'json' | 'ndjson'): 
 }
 
 function redactAuditEvent(event: AuditEvent, redaction: RedactionOptions): AuditEvent {
-  const data = redactJsonObject(event.data, redaction);
+  const data = redactPolicyEvidence(event.data, redaction);
   return {
     ...event,
     data: event.type === 'tool_call.authorized' && isJsonObject(data.result)

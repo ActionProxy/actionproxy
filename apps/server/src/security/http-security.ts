@@ -150,7 +150,17 @@ export function registerSecurityHooks(
     }
     const projected = projectHttpError?.(error);
     if (projected) return reply.status(projected.statusCode).send(projected.body);
-    return reply.send(error);
+    if (error && typeof error === 'object' && 'statusCode' in error &&
+        typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.send(error);
+    }
+    // Parser and storage errors may quote private payloads or filesystem paths.
+    request.log.error({ errorType: error instanceof Error ? error.name : 'UnknownError' }, 'Unhandled gateway error');
+    return reply.status(500).send({
+      error: 'internal_error',
+      message: 'The gateway could not complete this request. Check its logs before retrying.',
+      requestId: request.id,
+    });
   });
 }
 

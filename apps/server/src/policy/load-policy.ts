@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
@@ -20,6 +21,43 @@ const influenceSchema = z.object({
   otherwise: z.enum(['required', 'deny']),
 }).strict();
 
+const conditionValue = z.string().regex(/\S/u, 'Condition values cannot be blank.');
+const stringCondition = z.union([conditionValue, z.array(conditionValue).min(1)], {
+  error: 'Expected a string or a non-empty list of strings.',
+});
+// Older policies can quote decimal comparison bounds. Preserve those strings
+// in the stored policy and its identity, but reject malformed bounds outright.
+const amountBound = z.union([
+  z.number(),
+  z.string().refine(
+    (value) => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(value) && Number.isFinite(Number(value)),
+    'Expected a finite decimal bound.',
+  ),
+], { error: 'Expected a finite number.' });
+const amountCondition = z.union([
+  z.number(),
+  z.strictObject({
+    gt: amountBound.optional(),
+    gte: amountBound.optional(),
+    lt: amountBound.optional(),
+    lte: amountBound.optional(),
+    eq: amountBound.optional(),
+  }).refine((bounds) => Object.keys(bounds).length > 0, 'Specify at least one amount bound.'),
+], { error: 'Expected a number or a comparison using gt, gte, lt, lte or eq.' });
+const conditionsSchema = z.strictObject({
+  actionId: stringCondition.optional(),
+  amount: amountCondition.optional(),
+  amountThreshold: amountCondition.optional(),
+  approverGroup: stringCondition.optional(),
+  currency: stringCondition.optional(),
+  customerVisible: z.boolean().optional(),
+  operation: stringCondition.optional(),
+  operationKind: stringCondition.optional(),
+  recipientDomain: stringCondition.optional(),
+  risk: stringCondition.optional(),
+  riskKind: stringCondition.optional(),
+});
+
 const ruleSchema = z.object({
   approval: z.enum(['never', 'required', 'deny']),
   approvers: z
@@ -30,7 +68,7 @@ const ruleSchema = z.object({
       separationOfDuties: z.boolean().optional(),
     })
     .optional(),
-  conditions: z.record(z.string(), z.unknown()).optional(),
+  conditions: conditionsSchema.optional(),
   externalExecution: z
     .object({
       grantTtlSeconds: z.number().int().min(1).max(86_400).optional(),
@@ -69,8 +107,14 @@ const ruleSchema = z.object({
 
 const policySchema = z.object({
   version: z.number(),
-  default: ruleSchema,
-  tools: z.record(z.string(), ruleSchema).default({}),
+  default: ruleSchema.refine((rule) => !Object.keys(rule.conditions ?? {}).length, {
+    path: ['conditions'],
+    message: 'The default rule is unconditional. Put conditions on a tool or wildcard rule.',
+  }),
+  tools: z.unknown()
+    .refine((tools) => !tools || !Object.hasOwn(tools, '__proto__'), 'The tool name __proto__ is reserved.')
+    .pipe(z.record(z.string(), ruleSchema))
+    .default({}),
 });
 
 export function loadPolicy(policyPath: string): PolicyFile {
@@ -87,15 +131,35 @@ export function parsePolicy(parsed: unknown): PolicyFile {
   const result = policySchema.safeParse(parsed);
 
   if (!result.success) {
-    throw new Error(`Invalid policy file: ${result.error.message}`);
+    throw new Error(`Invalid policy file: ${z.prettifyError(result.error)}`);
   }
 
   return result.data;
 }
 
-export function writePolicy(policyPath: string, policy: PolicyFile): PolicyFile {
+export function writePolicy(policyPath: string, policy: unknown): PolicyFile {
   const parsed = parsePolicy(policy);
   fs.mkdirSync(path.dirname(policyPath), { recursive: true });
-  fs.writeFileSync(policyPath, YAML.stringify(parsed), 'utf8');
+  // Write beside the resolved file so replacement is atomic and a configured
+  // symlink remains a symlink. A failed write leaves the previous policy intact.
+  const exists = fs.existsSync(policyPath);
+  const target = exists ? fs.realpathSync(policyPath) : policyPath;
+  if (exists) fs.accessSync(target, fs.constants.W_OK);
+  const mode = exists ? fs.statSync(target).mode & 0o777 : 0o600;
+  const temporary = path.join(path.dirname(target), '.policy-' + randomUUID() + '.tmp');
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, YAML.stringify(parsed), 'utf8');
+      fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
   return parsed;
 }

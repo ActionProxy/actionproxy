@@ -137,7 +137,7 @@ const queryParameters = Object.freeze({
   auditVerify: [query("limit", { maximum: 10000, minimum: 1, type: "integer" })],
   authorizedActions: [
     query("limit", { default: 100, maximum: 1000, minimum: 1, type: "integer" }),
-    query("status", { default: "waiting", enum: ["all", "completed", "consumed", "expired", "failed", "waiting"], type: "string" }),
+    query("status", { default: "waiting", enum: ["all", "completed", "consumed", "expired", "failed", "stale", "waiting"], type: "string" }),
   ],
   dashboard: [query("window", { default: "24h", enum: ["24h", "7d", "30d"], type: "string" })],
   toolCalls: [
@@ -328,11 +328,17 @@ function componentSchemas() {
     ApprovalDetail: { properties: { approval: schemaRef("Approval"), toolCall: schemaRef("ToolCall") }, required: ["approval", "toolCall"], type: "object" },
     ApprovalList: { properties: { approvals: { items: schemaRef("Approval"), type: "array" } }, required: ["approvals"], type: "object" },
     ApproveApproval: {
+      additionalProperties: false,
       properties: {
         approvalNonce: STRING_ID,
         approvedBy: STRING_ID,
         editedInput: { oneOf: [JSON_OBJECT, { type: "null" }] },
-        inputDecision: { oneOf: [{ properties: { mode: { const: "original" } }, required: ["mode"], type: "object" }, { properties: { input: JSON_OBJECT, mode: { const: "edited" } }, required: ["input", "mode"], type: "object" }] },
+        inputDecision: {
+          oneOf: [
+            { additionalProperties: false, properties: { mode: { const: "original" } }, required: ["mode"], type: "object" },
+            { additionalProperties: false, properties: { input: JSON_OBJECT, mode: { const: "edited" } }, required: ["input", "mode"], type: "object" },
+          ],
+        },
         note: { type: "string" },
         reviewHash: STRING_ID,
       },

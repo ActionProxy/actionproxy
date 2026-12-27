@@ -332,12 +332,14 @@ function toolCallProjection(testCase: ConformanceScenario, status: string) {
 }
 
 function grantProjection(id: string) {
+  const testCase = scenario(id === 'grant_unknown' ? 'unknown-outcome-non-retry' : 'external-grant');
   return {
+    consumedAt: '2026-07-12T00:00:00.000Z',
     expiresAt: '2026-07-12T00:05:00.000Z',
     id,
     inputHash: 'server_input_hash',
-    toolCallId: `toolcall_${id}`,
-    toolName: 'docs.search',
+    toolCallId: `toolcall_${testCase.name}`,
+    toolName: testCase.request.toolName,
   };
 }
 

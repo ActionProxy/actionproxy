@@ -381,18 +381,6 @@ export function AgentDemoPanel({
             the audit events and demo policy before starting a new proof.
           </p>
         )}
-      {lifecycleComplete && (
-        <div className="first-tool-next" role="status">
-          <strong>You have seen the control loop. Try a real tool next.</strong>
-          <p>
-            Create a local file after review, then connect your own function or
-            MCP server.
-          </p>
-          <a className="button-link" href="#/connect">
-            Connect your first real tool
-          </a>
-        </div>
-      )}
     </section>
   );
 }
@@ -445,10 +433,16 @@ function AgentStepRow({
           <span>
             Tool <code>{step.toolName}</code>
           </span>
-          <span>{step.expected}</span>
+          <span>
+            {step.toolName === "gmail.send_email" && state === "complete"
+              ? "Approved and executed by the mock tool"
+              : step.toolName === "gmail.send_email" && state === "rejected"
+                ? "Rejected before execution"
+                : step.expected}
+          </span>
         </div>
         <details>
-          <summary>Payload</summary>
+          <summary>Proposed input</summary>
           <pre>{prettyJson(step.input)}</pre>
         </details>
         {state === "needs_approval" && (

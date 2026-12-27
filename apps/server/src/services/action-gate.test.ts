@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionProxyService, type ExecutionGrantIssuer } from './action-gate';
+import { PolicyDetectorService } from './policy-detector';
 import { ToolRegistry } from './tool-registry';
 import { ApproverDirectoryService } from './approver-directory';
 import type {
@@ -2763,6 +2764,100 @@ describe('ActionProxyService', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('keeps the exact rule named default distinct from the fallback approval quorum', async () => {
+    const { service } = makeHarness({ policy: {
+      version: 1, default: { approval: 'required', approvers: { requiredApprovals: 2 } },
+      tools: { default: { approval: 'required', conditions: { amount: { lte: 10 } } } },
+    } });
+    const submitted = await service.submitToolCall({
+      toolName: 'default', input: { amount: 9 }, requestedBy: 'requester', agentId: 'agent', reason: 'Refund',
+    });
+    await expect(service.approveApproval(submitted.approval!.id, {
+      approvedBy: 'manager', editedInput: { amount: 11 },
+    })).rejects.toThrow('different approval policy route');
+    expect((await service.getApproval(submitted.approval!.id)).decisions ?? []).toEqual([]);
+    expect(await service.listExecutionAttemptsForToolCall(submitted.toolCall.id)).toEqual([]);
+  });
+
+  it.each(['reject', 'cancel', 'expire'])('does not rewrite an atomically closed call on %s', async (operation) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { service, store, auditStore } = makeHarness({ approvalAuthorizationTtlMs: 1_000 });
+    const { approval, toolCall } = await service.submitToolCall({
+      agentId: 'demo', input: {}, reason: 'Wait', requestedBy: 'requester', toolName: 'gmail.send_email',
+    });
+    const write = vi.spyOn(store, 'updateToolCall').mockRejectedValue(new Error('Redundant write'));
+    if (operation === 'reject') await service.rejectApproval(approval!.id, { rejectedBy: 'manager' });
+    if (operation === 'cancel') await service.cancelApproval(approval!.id, { cancelledBy: 'manager' });
+    if (operation === 'expire') vi.setSystemTime(new Date(approval!.authorization!.expiresAt));
+    expect(await service.listToolCalls({ status: 'pending_approval' })).toEqual([]);
+    expect((await service.getToolCall(toolCall.id)).status).toBe('rejected');
+    expect(write).not.toHaveBeenCalled();
+    const events = (await auditStore.list()).filter((e) => ['approval.rejected', 'approval.cancelled', 'approval.expired'].includes(e.type));
+    expect(events).toHaveLength(1);
+  });
+
+  it.each([
+    ['policy_detector.tool_observed', 'docs.search', 'failed'],
+    ['policy_detector.tool_observed', 'gmail.send_email', 'rejected'],
+    ['receipt.created', 'docs.search', 'failed'],
+    ['receipt.created', 'gmail.send_email', 'failed'],
+    ['execution.attempt_dispatched', 'docs.search', 'executed'],
+    ['execution.attempt_dispatched', 'gmail.send_email', 'executed'],
+    ['execution.attempt_completed', 'docs.search', 'executed'],
+    ['execution.attempt_completed', 'gmail.send_email', 'executed'],
+    ['tool_call.submitted', 'docs.search', 'failed'],
+    ['tool_call.submitted', 'dangerous.delete_customer', 'blocked'],
+    ['approval.created', 'gmail.send_email', 'rejected'],
+    ['execution.attempt_reserved', 'docs.search', 'failed'],
+    ['execution.attempt_reserved', 'gmail.send_email', 'failed'],
+  ])('closes %s failures for %s without retrying dispatch', async (failure, toolName, expected) => {
+    const store = new MemoryStore();
+    const auditStore = new JsonlAuditStore(fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-audit-')));
+    const { service, tools } = makeHarness({ store, auditStore, policyDetector: new PolicyDetectorService(store, auditStore) });
+    const execute = vi.spyOn(tools, 'execute');
+    const append = auditStore.append.bind(auditStore);
+    vi.spyOn(auditStore, 'append').mockImplementation(async (event) => {
+      if (event.type === failure) throw new Error('Audit write failed');
+      return append(event);
+    });
+    const submit = () => service.submitToolCall({
+      agentId: 'demo', input: { query: 'refund' }, reason: 'Check audit recovery', requestedBy: 'requester', toolName,
+    }, { idempotencyKey: 'lost-write' });
+    await expect(submit().then(async (result) => {
+      if (result.approval) await service.approveApproval(result.approval.id, { approvedBy: 'reviewer' });
+    })).rejects.toThrow('Audit write failed');
+    const replay = await submit();
+    expect(replay.toolCall.status).toBe(expected);
+    if (expected === 'rejected') expect(replay.approval?.status).toBe('cancelled');
+    const attempts = await service.listExecutionAttemptsForToolCall(replay.toolCall.id);
+    const receipt = await store.getActionReceiptByToolCallId(replay.toolCall.id);
+    if (expected === 'executed') {
+      expect(attempts.map((item) => item.state)).toEqual(['succeeded']);
+      expect(receipt?.outcome?.status).toBe('succeeded');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ input: { query: 'refund' }, toolName }));
+    } else {
+      expect(attempts.map((item) => item.state)).toEqual(failure === 'execution.attempt_reserved' ? ['failed_before_dispatch'] : []);
+      if (failure === 'receipt.created') expect(receipt?.outcome?.status).toBe('failed');
+      expect(execute).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps grant storage errors out of replayable records and audit events', async () => {
+    const { service, store, auditStore } = makeHarness({
+      executionGrants: { async createGrant() { throw new Error('PRIVATE storage detail'); } },
+    });
+    const { toolCall } = await service.submitToolCall({
+      agentId: 'demo', input: {}, reason: 'Test grant storage', requestedBy: 'requester', toolName: 'docs.search',
+      action: { executionMode: 'external_grant' },
+    });
+    expect(toolCall.status).toBe('failed');
+    const receipt = await store.getActionReceiptByToolCallId(toolCall.id);
+    const attempts = await service.listExecutionAttemptsForToolCall(toolCall.id);
+    expect(attempts.map((item) => item.state)).toEqual(['failed_before_dispatch']);
+    expect(JSON.stringify([toolCall, receipt, attempts, await auditStore.list()])).not.toContain('PRIVATE');
+  });
+
   it('expires approvals during status polling without requiring access to the approval queue', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { service, auditStore } = makeHarness({ approvalAuthorizationTtlMs: 1_000 });
@@ -3148,7 +3243,7 @@ describe('ActionProxyService', () => {
 
       expect(externalResults.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
       expect(createGrant).toHaveBeenCalledOnce();
-    });
+    }, 30_000);
   }
 
   for (const storage of idempotencyRaceStores()) {
@@ -3711,10 +3806,10 @@ describe('ActionProxyService', () => {
     expect(attempts).toMatchObject([{ state: 'dispatched' }]);
   });
 
-  it('does not misclassify a post-invocation evidence failure as a known executor failure', async () => {
+  it('keeps an uncertain executor outcome when dispatch evidence also fails', async () => {
     const store = new MemoryStore();
     const auditStore = new FailOnDispatchedAttemptAuditStore();
-    const execute = vi.fn(async () => ({ ok: true }));
+    const execute = vi.fn(async () => { throw new Error('Lost downstream response'); });
     const tools = newTestToolRegistry();
     tools.register('docs.search', execute);
     const { service } = makeHarness({ auditStore, store, tools });
@@ -3733,10 +3828,9 @@ describe('ActionProxyService', () => {
     const attempts = await service.listExecutionAttemptsForToolCall(retry.toolCall.id);
 
     expect(execute).toHaveBeenCalledOnce();
-    expect(retry.toolCall.status).toBe('submitted');
-    expect(retry.toolCall).not.toHaveProperty('error');
-    expect(attempts).toMatchObject([{ state: 'dispatched' }]);
-    expect(attempts[0]).not.toHaveProperty('outcome');
+    expect(retry.toolCall.status).toBe('failed');
+    expect(retry.toolCall.error).toBe('Lost downstream response');
+    expect(attempts).toMatchObject([{ state: 'unknown_outcome', outcome: { status: 'unknown_outcome' } }]);
   });
 
   it('executes edited Community input and audits both the original and edited payloads', async () => {

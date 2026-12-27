@@ -2,6 +2,20 @@
 
 All notable public changes to ActionProxy are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Recheck edited arguments, policy identity and authorization deadlines at
+  execution. Invalid conditions and ambiguous JSON now fail validation.
+- Close rejected, cancelled and expired calls atomically. Retain known
+  outcomes when a local dispatch audit append fails.
+- Validate runner acknowledgements and retain recovery details on uncertain
+  outcomes. The SDK and MCP changes apply to source builds.
+- Apply current redaction rules to related evidence. Show additional
+  arguments and external effects before review, and scope audit downloads
+  to an exact tool call when selected.
+- Preserve demo policy edits in the Compose volume. Policy writes replace
+  the YAML atomically and require write access to its directory.
+
 ## 0.1.1
 
 ### Added

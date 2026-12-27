@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import Ajv2020 from 'ajv/dist/2020.js';
 import {
   buildEditorAssociations,
   buildMcpWrapperSchema,
@@ -82,6 +83,17 @@ test('schemas use draft 2020-12, stable IDs, and runtime-compatible unknown-fiel
   assert.equal(mcp.$defs.actionproxy.properties.bearerToken, false);
   assert.equal(mcp.$defs.actionproxy.properties.token, false);
   assert.equal(mcp.$defs.actionproxy.properties.quickstartOriginToken, false);
+});
+
+test('policy editor checks conditions and catches partially invalid bounds', () => {
+  const validate = new Ajv2020().compile(buildPolicySchema());
+  const rule = { approval: 'never', conditions: { amount: { gte: 0, lte: '50' }, currency: ['USD', 'EUR'] } };
+  const policy = { version: 1, default: { approval: 'deny' }, tools: { refund: rule } };
+  assert.equal(validate(policy), true);
+  assert.equal(validate({ ...policy, default: rule }), false);
+  for (const conditions of [{ amount: { gte: 0, let: 50 } }, { amount: {} }, { currency: [] }, { currncy: 'USD' }]) {
+    assert.equal(validate({ ...policy, tools: { refund: { ...rule, conditions } } }), false);
+  }
 });
 
 test('editor associations cover conventional policy and MCP-wrapper YAML names', () => {

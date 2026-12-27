@@ -105,6 +105,8 @@ export type AtomicExecutionAttemptGrantBindingResult = {
 };
 
 export interface AtomicGrantDispatchInput {
+  /** Check this deadline and the stored grant's expiry after acquiring locks, using the store clock. */
+  authorizationExpiresAt?: string;
   attemptId: string;
   dispatchedAt: string;
   grantId: string;
@@ -124,6 +126,7 @@ export type AtomicGrantDispatchResult = {
     | 'content_influence_mismatch'
     | 'dispatched'
     | 'grant_already_consumed'
+    | 'grant_expired'
     | 'grant_not_found';
 };
 
@@ -298,7 +301,9 @@ export interface Store {
   updateApproval(record: ApprovalRecord): Promise<ApprovalRecord>;
   getApproval(id: string): Promise<ApprovalRecord | undefined>;
   getApprovalByToolCallId(toolCallId: string): Promise<ApprovalRecord | undefined>;
-  listPendingApprovals(): Promise<ApprovalRecord[]>;
+  /** Optional inclusive UTC cutoff avoids reading the full queue to expire a page of calls. */
+  listPendingApprovals(expiresThrough?: string): Promise<ApprovalRecord[]>;
+  /** Rejection, cancellation and expiry must also close the pending tool call in the same write. */
   recordApprovalDecisionAtomically(input: AtomicApprovalDecisionInput): Promise<AtomicApprovalDecisionResult>;
   rejectApprovalAtomically(input: AtomicApprovalRejectionInput): Promise<AtomicApprovalRejectionResult>;
   cancelApprovalAtomically(input: AtomicApprovalCancellationInput): Promise<AtomicApprovalCancellationResult>;

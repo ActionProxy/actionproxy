@@ -153,7 +153,7 @@ function evaluateCondition(
         return matchOneWithActual(expected, context.approverGroup ?? stringContext(context.metadata?.approverGroup));
       case 'amount':
       case 'amountThreshold':
-        return matchAmountWithActual(expected, numberContext(context.amount ?? context.input?.amount ?? context.input?.amountCents));
+        return matchAmountWithActual(expected, context.amount ?? context.input?.amount ?? context.input?.amountCents);
       case 'currency':
         return matchOneWithActual(expected, context.currency ?? stringContext(context.input?.currency));
       case 'customerVisible':
@@ -179,7 +179,8 @@ function matchBooleanWithActual(expected: unknown, actual: boolean | undefined):
   return { actual, matched: matchesBoolean(expected, actual) };
 }
 
-function matchAmountWithActual(expected: unknown, actual: number | undefined): { actual?: unknown; matched: boolean } {
+function matchAmountWithActual(expected: unknown, actual: unknown): { actual?: unknown; matched: boolean } {
+  if (typeof actual !== 'number' || !Number.isFinite(actual)) return { matched: false };
   return { actual, matched: matchesAmount(expected, actual) };
 }
 
@@ -202,6 +203,7 @@ function matchesToolName(expected: unknown, actual: string | undefined): boolean
 }
 
 function findExactRule(policy: PolicyFile, toolName: string): { pattern: string; rule: PolicyRule } | undefined {
+  if (!Object.hasOwn(policy.tools, toolName)) return undefined;
   const rule = policy.tools[toolName];
   return rule ? { pattern: toolName, rule } : undefined;
 }
@@ -210,8 +212,7 @@ function matchesBoolean(expected: unknown, actual: boolean | undefined): boolean
   return typeof expected === 'boolean' && actual === expected;
 }
 
-function matchesAmount(expected: unknown, actual: number | undefined): boolean {
-  if (typeof actual !== 'number' || !Number.isFinite(actual)) return false;
+function matchesAmount(expected: unknown, actual: number): boolean {
   if (typeof expected === 'number') return actual === expected;
   if (!isRecord(expected)) return false;
   const gt = numberContext(expected.gt);
@@ -225,11 +226,6 @@ function matchesAmount(expected: unknown, actual: number | undefined): boolean {
   if (lte !== undefined && actual > lte) return false;
   if (eq !== undefined && actual !== eq) return false;
   return gt !== undefined || gte !== undefined || lt !== undefined || lte !== undefined || eq !== undefined;
-}
-
-function matchesRecipientDomain(expected: unknown, context: PolicyEvaluationContext): boolean {
-  const actual = recipientDomainContext(context);
-  return actual ? matchesOne(expected, actual) : false;
 }
 
 function recipientDomainContext(context: PolicyEvaluationContext): string | undefined {

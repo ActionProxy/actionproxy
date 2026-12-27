@@ -1,9 +1,74 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { hashJson } from '../security/crypto';
-import { parsePolicy } from './load-policy';
+import { loadPolicy, parsePolicy, writePolicy } from './load-policy';
+import { hashPolicy } from './policy-provider';
 import { contentIntegrityValues } from './policy-types';
 
+describe('policy persistence', () => {
+  it('preserves the active file through an interrupted write and a subsequent save via a symlink', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-policy-replace-'));
+    const target = path.join(dir, 'active.yaml');
+    const link = path.join(dir, 'policy.yaml');
+    const initial = 'version: 1\ndefault: { approval: deny }\n';
+    fs.writeFileSync(target, initial, { mode: 0o600 });
+    fs.symlinkSync(target, link);
+    const next = { version: 2, default: { approval: 'required' }, tools: {} };
+    const write = fs.writeFileSync;
+    const failure = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((file) => {
+      write(file, 'version: 2\n');
+      throw new Error('Simulated full disk');
+    });
+    try {
+      expect(() => writePolicy(link, next)).toThrow('Simulated full disk');
+    } finally {
+      failure.mockRestore();
+    }
+    expect(fs.readFileSync(target, 'utf8')).toBe(initial);
+    expect(fs.readdirSync(dir).sort()).toEqual(['active.yaml', 'policy.yaml']);
+    writePolicy(link, next);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    expect(loadPolicy(link)).toEqual(next);
+  });
+});
+
 describe('content-aware policy parsing', () => {
+  it('does not silently discard a tool rule with a reserved name', () => {
+    expect(() => parsePolicy({
+      version: 1, default: { approval: 'never' }, tools: { ['__proto__']: { approval: 'deny' } },
+    })).toThrow(/__proto__/u);
+  });
+
+  it('preserves quoted decimal bounds and legacy condition aliases', () => {
+    const conditions = { amountThreshold: { gt: '0', lte: '50.50' }, operation: ['read', 'write'], riskKind: 'low' };
+    const policy = { version: 1, default: { approval: 'required' }, tools: { demo: { approval: 'never', conditions } } };
+    expect(parsePolicy(policy)).toEqual(policy);
+  });
+
+  it.each([
+    { amount: { gte: 0, let: 50 } },
+    { amount: { gte: 0, lte: 'fifty' } },
+    { amount: {} },
+    { amountThreshold: { lt: Number.POSITIVE_INFINITY } },
+    { customerVisible: 'false' },
+    { recipientDomain: [] },
+    { currnecy: 'USD' },
+  ])('rejects invalid conditions with the rule path instead of silently changing enforcement (%j)', (conditions) => {
+    expect(() => parsePolicy({
+      version: 1, default: { approval: 'required' },
+      tools: { 'payments.refund': { approval: 'never', conditions } },
+    })).toThrow(/payments\.refund[\s\S]*conditions/u);
+  });
+
+  it('rejects conditions on the unconditional default', () => {
+    expect(() => parsePolicy({
+      version: 1, default: { approval: 'never', conditions: { currency: 'USD' } },
+    })).toThrow(/default[\s\S]*conditions/u);
+  });
+
   it('round-trips every supported result source and influence source/outcome', () => {
     const influenceSources = ['none', ...contentIntegrityValues] as const;
     const policy = {
@@ -130,11 +195,14 @@ describe('content-aware policy parsing', () => {
       default: { approval: 'required' as const, reason: 'Unknown tools require approval.', risk: 'unknown' },
       tools: {
         'docs.search': { approval: 'never' as const, reason: 'Reviewed read.', risk: 'read_only' },
+        'docs.*': { approval: 'required' as const },
+        'docs2.*': { approval: 'deny' as const },
       },
       version: 1,
     };
     const parsed = parsePolicy(legacy);
     expect(parsed).toEqual(legacy);
     expect(hashJson(parsed)).toBe(hashJson(legacy));
+    expect(hashPolicy(parsed)).toBe(hashJson(legacy));
   });
 });

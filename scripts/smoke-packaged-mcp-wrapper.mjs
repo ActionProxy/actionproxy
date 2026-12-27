@@ -14,6 +14,15 @@ const tracePath = path.join(temporaryDirectory, 'fixture.trace');
 const configPath = path.join(temporaryDirectory, 'actionproxy.mcp.yaml');
 const bearerToken = 'actionproxy-test-bearer-token';
 const gatewayRequests = [];
+const grant = {
+  consumedAt: '2026-06-18T10:00:00.000Z',
+  expiresAt: '2026-06-18T10:05:00.000Z',
+  id: 'packaged-grant-1',
+  inputHash: 'packaged-input-hash',
+  policyVersionHash: 'packaged-policy-v1',
+  toolCallId: 'packaged-tool-call-1',
+  toolName: 'docs.search',
+};
 let wrapper;
 let gateway;
 
@@ -55,11 +64,15 @@ try {
       return;
     }
     if (request.method === 'POST' && request.url === '/v1/execution-grants/packaged-grant-1/consume') {
-      sendJson(response, { consumed: true });
+      sendJson(response, { grant, ok: true });
       return;
     }
     if (request.method === 'POST' && request.url === '/v1/execution-grants/packaged-grant-1/outcome') {
-      sendJson(response, { recorded: true });
+      sendJson(response, {
+        grant,
+        ok: true,
+        toolCall: { id: grant.toolCallId, status: 'executed', toolName: grant.toolName },
+      });
       return;
     }
     sendJson(response, { error: 'unexpected packaged smoke request' }, 404);

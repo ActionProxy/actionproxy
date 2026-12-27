@@ -19,6 +19,13 @@ const policy: PolicyFile = {
 };
 
 describe('evaluatePolicy', () => {
+  it('treats inherited object properties like any other unknown tool', () => {
+    for (const name of ['toString', 'constructor', '__proto__']) {
+      expect(evaluatePolicy(policy, name)).toMatchObject({ decision: 'require_approval', matchedRule: 'default' });
+    }
+    expect(evaluatePolicy({ ...policy, tools: { toString: { approval: 'deny' as const } } }, 'toString').decision).toBe('deny');
+  });
+
   it('allows approval never rules', () => {
     const result = evaluatePolicy(policy, 'docs.search');
     expect(result.decision).toBe('allow');

@@ -366,8 +366,13 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     return row ? approvalFromRow(row) : undefined;
   }
 
-  async listPendingApprovals(): Promise<ApprovalRecord[]> {
-    const result = await this.pool.query("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC");
+  async listPendingApprovals(expiresThrough?: string): Promise<ApprovalRecord[]> {
+    const result = await this.pool.query(
+      `SELECT * FROM approvals WHERE status = 'pending'
+         AND ($1::timestamptz IS NULL OR (authorization_json::jsonb ->> 'expiresAt')::timestamptz <= $1::timestamptz)
+       ORDER BY created_at ASC, id ASC`,
+      [expiresThrough ?? null],
+    );
     return result.rows.map(approvalFromRow);
   }
 
@@ -389,6 +394,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     const guardClause = postgresAuthorizationGuardClause(input.authorization, values);
     const expiresAt = pgParam(values, input.authorization.authorization.expiresAt);
     const decisionHistoryClause = postgresDecisionHistoryBindingClause(input, values);
+    // Acquire the row before evaluating expiry, including when a prior reviewer holds the lock.
     const updateSql = `
         UPDATE approvals
         SET decisions_json = (
@@ -440,10 +446,10 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
             note = $8,
             review_hash = $9,
             updated_at = $10
-        WHERE id = $1
+        WHERE id = (SELECT id FROM approvals WHERE id = $1 FOR UPDATE)
           AND status = 'pending'
           AND ${guardClause}
-          AND ${expiresAt}::timestamptz > CURRENT_TIMESTAMP
+          AND ${expiresAt}::timestamptz > clock_timestamp()
           AND ${decisionHistoryClause}
           AND NOT EXISTS (
             SELECT 1
@@ -515,6 +521,18 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     return { approval: current, outcome: 'authorization_mismatch' };
   }
 
+  private closePendingApproval(update: string, values: unknown[]) {
+    return this.pool.query(`
+      WITH decision AS (${update}), closed AS (
+        UPDATE tool_calls AS tc
+        SET status = 'rejected', updated_at = d.updated_at
+        FROM decision AS d
+        WHERE tc.id = d.tool_call_id AND tc.workspace_id = d.workspace_id AND tc.status = 'pending_approval'
+      )
+      SELECT * FROM decision
+    `, values);
+  }
+
   async rejectApprovalAtomically(input: AtomicApprovalRejectionInput): Promise<AtomicApprovalRejectionResult> {
     if (input.authorization && !authorizationGuardIsSelfConsistent(input.authorization)) {
       return { outcome: 'authorization_mismatch' };
@@ -522,7 +540,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     const values: unknown[] = [input.approvalId, input.rejectedBy, input.reason ?? null, input.updatedAt];
     const guardClause = postgresOptionalAuthorizationGuardClause(input.authorization, values);
     const expiryClause = postgresOptionalAuthorizationNotExpiredClause(input.authorization, values);
-    const result = await this.pool.query(
+    const result = await this.closePendingApproval(
       `
         UPDATE approvals
         SET status = 'rejected',
@@ -532,7 +550,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
             authorization_consumed_reason = CASE WHEN authorization_json IS NULL THEN NULL ELSE 'rejected' END,
             finalized_at = $4,
             updated_at = $4
-        WHERE id = $1
+        WHERE id = (SELECT id FROM approvals WHERE id = $1 FOR UPDATE)
           AND status = 'pending'
           AND ${guardClause}
           AND ${expiryClause}
@@ -552,7 +570,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
     const values: unknown[] = [input.approvalId, input.cancelledBy, input.reason ?? null, input.updatedAt];
     const guardClause = postgresOptionalAuthorizationGuardClause(input.authorization, values);
     const expiryClause = postgresOptionalAuthorizationNotExpiredClause(input.authorization, values);
-    const result = await this.pool.query(
+    const result = await this.closePendingApproval(
       `
         UPDATE approvals
         SET status = 'cancelled',
@@ -563,7 +581,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
             authorization_consumed_reason = CASE WHEN authorization_json IS NULL THEN NULL ELSE 'cancelled' END,
             finalized_at = $4,
             updated_at = $4
-        WHERE id = $1
+        WHERE id = (SELECT id FROM approvals WHERE id = $1 FOR UPDATE)
           AND status = 'pending'
           AND ${guardClause}
           AND ${expiryClause}
@@ -579,7 +597,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
   async expireApprovalAtomically(input: AtomicApprovalExpiryInput): Promise<AtomicApprovalExpiryResult> {
     if (!authorizationIdentityIsUsable(input.authorization)) return { outcome: 'authorization_mismatch' };
     const binding = input.authorization.binding;
-    const result = await this.pool.query(
+    const result = await this.closePendingApproval(
       `
         UPDATE approvals
         SET status = 'expired',
@@ -588,7 +606,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
             authorization_consumed_reason = 'expired',
             finalized_at = $3,
             updated_at = $3
-        WHERE id = $1
+        WHERE id = (SELECT id FROM approvals WHERE id = $1 FOR UPDATE)
           AND status = 'pending'
           AND authorization_consumed_at IS NULL
           AND authorization_json = $2
@@ -598,7 +616,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
           AND original_input_hash = $7
           AND original_envelope_hash = $8
           AND review_hash = $9
-          AND $10::timestamptz <= CURRENT_TIMESTAMP
+          AND $10::timestamptz <= clock_timestamp()
         RETURNING *
       `,
       [
@@ -951,7 +969,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
       const approval = approvalRow ? approvalFromRow(approvalRow) : undefined;
       const receipt = receiptRow ? actionReceiptFromRow(receiptRow) : undefined;
       const databaseNow = record.binding.approvalId
-        ? new Date((await client.query<{ now: string | Date }>('SELECT CURRENT_TIMESTAMP AS now')).rows[0]!.now)
+        ? new Date((await client.query<{ now: string | Date }>('SELECT clock_timestamp() AS now')).rows[0]!.now)
         : undefined;
       if (!executionAttemptBindingMatches(record, toolCall, approval, receipt, approvalAuthorization, databaseNow)) {
         return { outcome: 'binding_mismatch' };
@@ -1170,10 +1188,15 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
       }
       const consumedGrantRow = (
         await client.query(
-          'UPDATE execution_grants SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL RETURNING *',
-          [input.grantId, input.dispatchedAt],
+          `UPDATE execution_grants SET consumed_at = $2
+           WHERE id = $1 AND consumed_at IS NULL
+             AND expires_at::timestamptz > clock_timestamp()
+             AND ($3::timestamptz IS NULL OR $3::timestamptz > clock_timestamp())
+           RETURNING *`,
+          [input.grantId, input.dispatchedAt, input.authorizationExpiresAt ?? null],
         )
       ).rows[0];
+      if (!consumedGrantRow) return { attempt, grant, outcome: 'grant_expired' };
       const dispatchedAttemptRow = (
         await client.query(
           `
@@ -1185,7 +1208,7 @@ export class PostgresStore implements Store, AuditStore, PolicyVersionStore {
           [input.attemptId, input.dispatchedAt],
         )
       ).rows[0];
-      if (!consumedGrantRow || !dispatchedAttemptRow) throw new Error('Atomic grant dispatch lost its locked state.');
+      if (!dispatchedAttemptRow) throw new Error('Atomic grant dispatch lost its locked state.');
       return {
         attempt: executionAttemptFromRow(dispatchedAttemptRow),
         grant: executionGrantFromRow(consumedGrantRow),
@@ -2705,7 +2728,7 @@ function postgresOptionalAuthorizationNotExpiredClause(
 ): string {
   if (!guard) return 'TRUE';
   const expiresAt = pgParam(values, guard.authorization.expiresAt);
-  return `${expiresAt}::timestamptz > CURRENT_TIMESTAMP`;
+  return `${expiresAt}::timestamptz > clock_timestamp()`;
 }
 
 function postgresDecisionHistoryBindingClause(input: AtomicApprovalDecisionInput, values: unknown[]): string {

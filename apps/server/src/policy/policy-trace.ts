@@ -20,6 +20,7 @@ import { buildActionProxyDecision, type ActionProxyDecisionV1 } from '../contrac
 import {
   createYamlPolicyProvider,
   evaluatePolicyProvider,
+  hashPolicy,
   type DeterministicPolicyProvider,
   type PolicyProviderEvaluation,
 } from './policy-provider';
@@ -121,7 +122,7 @@ export async function tracePolicyForSubmit(input: {
     ? buildContentInfluenceEvidence({
         evaluatedAt: canonicalActionRequest?.receivedAt.value ?? new Date().toISOString(),
         evaluation: influenceEvaluation,
-        policyVersionHash: input.policyVersionHash ?? providerEvaluation.descriptor.policyDigest ?? hashFallback(input.policy),
+        policyVersionHash: input.policyVersionHash ?? providerEvaluation.descriptor.policyDigest ?? hashPolicy(input.policy),
         policyVersionId: input.policyVersionId,
         selectedRule: selectedInfluence,
       })
@@ -184,10 +185,6 @@ function providerEvaluationWithEvaluation(
     ...provider,
     trace: { ...provider.trace, decision: evaluation.decision, evaluation },
   };
-}
-
-function hashFallback(policy: PolicyFile): string {
-  return hashJson(policy);
 }
 
 export async function tracePolicyForToolCall(input: {
@@ -271,7 +268,10 @@ export function policyContextFromCanonicalActionRequest(request: CanonicalAction
 export function policyContextFromToolCall(toolCall: ToolCallRecord): PolicyEvaluationContext {
   if (toolCall.canonicalActionRequestVersion === CANONICAL_ACTION_REQUEST_VERSION) {
     const context = validatedFrozenCanonicalPolicyContext(toolCall);
-    return policyContextFromCanonicalFields(context, toolCall.input);
+    // An edit can change or remove an argument. Recompute only argument-derived
+    // fields, retaining the trusted contract and actor bindings from ingress.
+    const { amount, currency, recipientDomain } = deriveCanonicalPolicyContext(toolCall.toolName, toolCall.input);
+    return policyContextFromCanonicalFields({ ...context, amount, currency, recipientDomain }, toolCall.input);
   }
   const metadata = toolCall.metadata ?? {};
   return {
@@ -298,11 +298,9 @@ const canonicalPolicyFields: readonly (keyof CanonicalPolicyContext)[] = [
 ];
 
 /**
- * A canonical-v1 tool call must be re-evaluated from the policy context that
- * was frozen at ingress. Re-deriving it from mutable projections discards the
- * server-owned risk/visibility/operation fields supplied by native contracts.
- * The input itself is deliberately supplied by the caller above so approval
- * and dispatch revalidation still evaluate the exact finalized input.
+ * Preserve the original evidence even when re-evaluating edited arguments.
+ * Rebuilding the entire context from the input would discard server-owned
+ * risk, visibility and operation fields supplied by native contracts.
  */
 function validatedFrozenCanonicalPolicyContext(toolCall: ToolCallRecord): CanonicalPolicyContext {
   const context = toolCall.canonicalPolicyContext;

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppConfig, AuthMode, DeploymentMode, LocalExecutionMode, StorageMode } from '../config';
@@ -12,6 +11,7 @@ import type {
   ToolCallStatus,
 } from '../models';
 import type { PolicyManager } from '../policy/policy-manager';
+import { hashPolicy } from '../policy/policy-provider';
 import type { ApprovalMode } from '../policy/policy-types';
 import { verifyAuditStore } from '../security/audit-chain';
 import type { RedactionOptions } from '../security/redaction';
@@ -24,6 +24,7 @@ import { authContext } from './route-utils';
 type DashboardWindow = '24h' | '7d' | '30d';
 
 interface DashboardOverviewOptions {
+  listPendingApprovals?: () => Promise<ApprovalRecord[]>;
   auditStore: AuditStore;
   config: AppConfig & {
     auth: NonNullable<AppConfig['auth']>;
@@ -47,23 +48,27 @@ export async function registerDashboardRoutes(
   app: FastifyInstance,
   options: DashboardOverviewOptions,
 ): Promise<void> {
-  app.get('/v1/dashboard/overview', async (request) => {
+  app.get('/v1/dashboard/overview', async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
     requireScope(auth, 'approval:read');
     requireScope(auth, 'audit:read');
     requireScope(auth, 'policy:read');
     requireScope(auth, 'admin:integrations');
 
-    const query = dashboardOverviewQuerySchema.parse(request.query);
+    const parsed = dashboardOverviewQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
+    const query = parsed.data;
     const now = new Date();
     const windowStart = new Date(now.getTime() - windowMs(query.window));
     const policy = options.policyManager.getPolicy();
     const policySummary = summarizePolicy(policy);
-    const policyHash = hashJson(policy);
+    const policyHash = hashPolicy(policy);
     const integrations = options.integrationConfig.getStatus(policy);
-    const [toolCalls, pendingApprovals, auditEvents, observedTools, auditVerification] = await Promise.all([
+    // Expiry can close both an approval and its call. Read the counts and
+    // evidence only after the service has applied that transition.
+    const pendingApprovals = await (options.listPendingApprovals?.() ?? options.store.listPendingApprovals());
+    const [toolCalls, auditEvents, observedTools, auditVerification] = await Promise.all([
       options.store.listToolCalls({ limit: 1000 }),
-      options.store.listPendingApprovals(),
       options.auditStore.list(1000),
       options.store.listObservedTools(auth.workspaceId),
       verifyAuditStore(options.auditStore, 10_000),
@@ -369,8 +374,4 @@ function riskRank(risk: string): number {
   if (risk === 'external_communication') return 3;
   if (risk === 'unknown') return 2;
   return 1;
-}
-
-function hashJson(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }

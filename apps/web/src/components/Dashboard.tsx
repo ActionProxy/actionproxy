@@ -4,6 +4,7 @@ import {
   Bell,
   Bot,
   Check,
+  ChevronRight,
   Circle,
   ClipboardCheck,
   Copy,
@@ -176,6 +177,9 @@ export function Dashboard({
   }, [route]);
   const [actionError, setActionError] = useState<string | null>(null);
   const waitingApproval = findWaitingApproval(data, route);
+  const checking = snapshotState === "loading";
+  const hasSnapshot = !checking && snapshotState !== "unavailable";
+  const connected = hasSnapshot && snapshotState !== "stale" && data.health?.ok;
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -205,24 +209,34 @@ export function Dashboard({
             <p className="eyebrow">ActionProxy Community</p>
             <h1>AI tool-call approval gateway</h1>
             <p className="topbar-subtitle">{routeTitle(route)}</p>
-            <div className="environment-badges" aria-label="Gateway posture">
-              <span>
-                {data.health?.ok ? "Local server online" : "Server unavailable"}
-              </span>
-              <span>
-                {data.policy
-                  ? `Policy v${data.policy.version}`
-                  : "Policy unavailable"}
-              </span>
-              <span>{data.pendingApprovals.length} pending</span>
-            </div>
           </div>
           <div className="topbar-actions">
-            <span
-              className={`health-pill ${data.health?.ok ? "healthy" : "offline"}`}
-            >
-              {data.health?.ok ? "Server online" : "Server offline"}
-            </span>
+            <div className="environment-badges" aria-label="Gateway posture">
+              {checking ? (
+                <span role="status">Checking gateway…</span>
+              ) : (
+                <span
+                  className={`health-pill ${connected ? "healthy" : "offline"}`}
+                >
+                  {connected
+                    ? "Local server online"
+                    : snapshotState === "stale"
+                      ? "Snapshot out of date"
+                      : "Gateway status unavailable"}
+                </span>
+              )}
+              {hasSnapshot && (
+                <span>
+                  {data.policy
+                    ? `Policy v${data.policy.version}`
+                    : "Policy unavailable"}
+                </span>
+              )}
+              {hasSnapshot &&
+                !data.restrictedSections?.includes("approvals") && (
+                  <span>{data.pendingApprovals.length} pending</span>
+                )}
+            </div>
             <button
               className="icon-button"
               aria-label="Refresh gateway data"
@@ -294,7 +308,7 @@ export function Dashboard({
           </div>
         )}
 
-      {loading && (
+      {loading && !checking && (
         <p className="loading-state" role="status">
           Refreshing gateway data…
         </p>
@@ -338,10 +352,14 @@ export function Dashboard({
         </div>
       )}
 
-      {route.name === "overview" && (
+      {route.name === "overview" && hasSnapshot && (
         <Overview data={data} quickstartLink={quickstartLink} />
       )}
-      {route.name === "approvals" && <Approvals data={data} />}
+      {route.name === "approvals" &&
+        hasSnapshot &&
+        !data.restrictedSections?.includes("approvals") && (
+          <Approvals data={data} />
+        )}
       {route.name === "approvalDetail" && (
         <ApprovalDetail
           key={route.id}
@@ -351,8 +369,16 @@ export function Dashboard({
           returnTarget={route.returnTarget}
         />
       )}
-      {route.name === "authorized" && <RunnerQueue data={data} />}
-      {route.name === "audit" && <AuditLog events={data.auditEvents} />}
+      {route.name === "authorized" &&
+        hasSnapshot &&
+        !data.restrictedSections?.includes("authorized actions") && (
+          <RunnerQueue data={data} />
+        )}
+      {route.name === "audit" &&
+        hasSnapshot &&
+        !data.restrictedSections?.includes("audit") && (
+          <AuditLog events={data.auditEvents} />
+        )}
       {route.name === "policy" && (
         <PolicyPage data={data} onAction={runAction} />
       )}
@@ -522,22 +548,34 @@ function Overview({
           <Metric
             href="#/approvals"
             label="Pending approvals"
-            value={data.pendingApprovals.length}
+            value={
+              data.restrictedSections?.includes("approvals")
+                ? null
+                : data.pendingApprovals.length
+            }
           />
           <Metric
             href="#/authorized"
             label="Runner grants"
-            value={data.authorizedActions.length}
+            value={
+              data.restrictedSections?.includes("authorized actions")
+                ? null
+                : data.authorizedActions.length
+            }
           />
           <Metric
             href="#/audit"
             label="Audit events"
-            value={data.auditEvents.length}
+            value={
+              data.restrictedSections?.includes("audit")
+                ? null
+                : data.auditEvents.length
+            }
           />
           <Metric
             href="#/policy"
             label="Policy rules"
-            value={data.policy?.rules.length ?? 0}
+            value={data.policy?.rules.length ?? null}
           />
         </div>
       </section>
@@ -698,11 +736,11 @@ function Metric({
 }: {
   href: string;
   label: string;
-  value: number;
+  value: number | null;
 }) {
   return (
     <a className="command-metric neutral" href={href}>
-      <strong>{value}</strong>
+      <strong>{value ?? "—"}</strong>
       <span>{label}</span>
     </a>
   );
@@ -781,8 +819,11 @@ function Approvals({ data }: { data: DashboardData }) {
                 key={approval.id}
               >
                 <div>
-                  <strong>{call?.toolName ?? approval.toolCallId}</strong>
-                  <p>{call?.reason ?? "Review exact proposed input."}</p>
+                  <strong>{call?.toolName ?? "Proposed action"}</strong>
+                  <p>
+                    {approval.requestedBy} · {formatDate(approval.createdAt)}
+                  </p>
+                  <code>{approval.toolCallId}</code>
                 </div>
                 <Status label="Needs decision" tone="pending" />
               </a>
@@ -839,9 +880,6 @@ function ApprovalDetail({
     toolCall?.metadata?.approvalInputMode !== "original_only";
   const inputText = editable && draft !== null ? draft : displayInput;
   const parsedInput = parseJsonObject(inputText);
-  const proposedInput = parsedInput.ok
-    ? parsedInput.value
-    : approval?.originalInput;
   const edited =
     editable &&
     draft !== null &&
@@ -855,6 +893,13 @@ function ApprovalDetail({
   >("idle");
   const [decisionSubmitted, setDecisionSubmitted] = useState(false);
   const [proposedInputHash, setProposedInputHash] = useState<string>();
+  const reviewPanel = useRef<HTMLElement>(null);
+  const rejectButton = useRef<HTMLButtonElement>(null);
+  const reviewVisible = Boolean(approval && toolCall);
+  useEffect(() => {
+    if (reviewVisible && document.activeElement === document.body)
+      reviewPanel.current?.focus();
+  }, [reviewVisible]);
   const loadId = useRef(0);
   const busy = decisionState === "approving" || decisionState === "rejecting";
   const callStatus = toolCall?.status;
@@ -862,6 +907,11 @@ function ApprovalDetail({
     approval?.status === "approved" &&
     callStatus !== undefined &&
     !isTerminalToolCallStatus(callStatus);
+  const external =
+    (review?.actionEnvelope?.executionMode ??
+      toolCall?.actionEnvelope?.executionMode) === "external_grant" &&
+    toolCall &&
+    !isTunnelCall(toolCall);
   const changedElsewhere =
     pending && liveCall && liveCall.status !== "pending_approval";
   const decisionsDisabled =
@@ -973,10 +1023,8 @@ function ApprovalDetail({
     if (!approval || !review || decisionsDisabled || review.approval.id !== id)
       return;
     if (choice === "reject" && !reason.trim()) return;
-    if (choice === "approve" && !parsedInput.ok) {
-      setLoadError(parsedInput.error);
+    if (choice === "approve" && (!parsedInput.ok || decisionState !== "idle"))
       return;
-    }
     setDecisionState(choice === "approve" ? "approving" : "rejecting");
     setLoadError(null);
     let submitted = false;
@@ -1013,7 +1061,13 @@ function ApprovalDetail({
   }
 
   useEffect(() => {
-    if (!completedDecision || !toolCall || !isQuickstartCall(toolCall)) return;
+    if (
+      !completedDecision ||
+      !toolCall ||
+      external ||
+      !isQuickstartCall(toolCall)
+    )
+      return;
     const target = returnTarget
       ? quickstartReturnHref(returnTarget)
       : quickstartHref(toolCall);
@@ -1021,14 +1075,13 @@ function ApprovalDetail({
       window.location.hash = target;
     }, 3_500);
     return () => window.clearTimeout(timeout);
-  }, [completedDecision, returnTarget, toolCall]);
+  }, [completedDecision, external, returnTarget, toolCall]);
 
   if (loadError && !approval) return <ErrorState message={loadError} />;
   if (!approval || !toolCall) return <p role="status">Loading approval…</p>;
 
   const isEmail = toolCall.toolName === "gmail.send_email";
-  const demoOrigin = isQuickstartCall(toolCall);
-  const visibleInput = proposedInput ?? approval.originalInput;
+  const demoOrigin = !external && isQuickstartCall(toolCall);
   const sourceLabel =
     review?.actionEnvelope?.source.name ??
     review?.actionEnvelope?.agent.name ??
@@ -1047,6 +1100,8 @@ function ApprovalDetail({
     <section
       className="panel page-panel approval-detail"
       aria-labelledby="approval-detail-heading"
+      ref={reviewPanel}
+      tabIndex={-1}
     >
       <PanelHeading
         icon={<ClipboardCheck size={18} />}
@@ -1061,7 +1116,9 @@ function ApprovalDetail({
       <div className="record-title">
         <div>
           <code>{toolCall.toolName}</code>
-          <p>{toolCall.reason}</p>
+          <p>
+            Tool call <code>{toolCall.id}</code>
+          </p>
         </div>
         <Status
           label={
@@ -1082,10 +1139,20 @@ function ApprovalDetail({
         <div className="approval-safety-note" role="status">
           <ShieldAlert size={19} aria-hidden="true" />
           <span>
-            <strong>Nothing has executed yet.</strong>{" "}
-            {isEmail
-              ? "Check the recipient and message before approving."
-              : "Check the tool and its inputs before approving."}
+            {external ? (
+              <>
+                <strong>External execution grant.</strong> Approval can let a
+                separate runner perform this action with real effects. Check the
+                destination and all inputs.
+              </>
+            ) : (
+              <>
+                <strong>Nothing has executed yet.</strong>{" "}
+                {isEmail
+                  ? "Check the recipient and message before approving."
+                  : "Check the tool and its inputs before approving."}
+              </>
+            )}
           </span>
         </div>
       )}
@@ -1101,54 +1168,19 @@ function ApprovalDetail({
           </Fragment>
         ))}
       </div>
-      {isEmail && (
-        <section
-          className="email-approval-preview"
-          aria-labelledby="email-preview-heading"
-        >
-          <div className="email-preview-heading">
-            <h2 id="email-preview-heading">Email waiting for review</h2>
-            {edited && (
-              <Status label="Edited in technical details" tone="pending" />
-            )}
-          </div>
-          <dl>
-            <div>
-              <dt>To</dt>
-              <dd>{readableInputValue(visibleInput.to)}</dd>
-            </div>
-            <div>
-              <dt>Subject</dt>
-              <dd>{readableInputValue(visibleInput.subject)}</dd>
-            </div>
-            <div className="email-body-field">
-              <dt>Body</dt>
-              <dd>{readableInputValue(visibleInput.body)}</dd>
-            </div>
-          </dl>
-        </section>
-      )}
-      {toolCall.toolName === "local.write_note" && (
-        <section
-          className="email-approval-preview"
-          aria-labelledby="file-preview-heading"
-        >
-          <h2 id="file-preview-heading">File waiting for review</h2>
-          <dl>
-            <div>
-              <dt>Filename</dt>
-              <dd>{readableInputValue(visibleInput.fileName)}</dd>
-            </div>
-            <div className="email-body-field">
-              <dt>Content</dt>
-              <dd>{readableInputValue(visibleInput.content)}</dd>
-            </div>
-          </dl>
-          <p>
-            The separate runner writes this file locally after approval. No
-            email is sent.
-          </p>
-        </section>
+      {parsedInput.ok ? (
+        <ApprovalPreview
+          edited={edited}
+          input={parsedInput.value}
+          masked={masked}
+          pending={pending}
+          toolName={toolCall.toolName}
+        />
+      ) : (
+        <p className="field-error" id="approval-input-error" role="alert">
+          {parsedInput.error} Correct the draft in Technical details or restore
+          the original input before approving.
+        </p>
       )}
       <section
         className="approval-policy-reason"
@@ -1305,6 +1337,7 @@ function ApprovalDetail({
             Decision recorded as
             <input
               aria-label="Decision actor"
+              disabled={busy}
               value={actor}
               onChange={(event) => setActor(event.target.value)}
             />
@@ -1312,7 +1345,9 @@ function ApprovalDetail({
           <div className="form-actions">
             <button
               type="button"
-              disabled={decisionsDisabled}
+              disabled={
+                decisionsDisabled || !parsedInput.ok || decisionState !== "idle"
+              }
               onClick={() => void decide("approve")}
             >
               <Check size={18} aria-hidden="true" />
@@ -1324,8 +1359,9 @@ function ApprovalDetail({
             </button>
             <button
               className="secondary danger-action"
+              ref={rejectButton}
               type="button"
-              disabled={decisionsDisabled}
+              disabled={decisionsDisabled || decisionState !== "idle"}
               onClick={() => setDecisionState("composing_rejection")}
             >
               Reject
@@ -1345,6 +1381,7 @@ function ApprovalDetail({
                 <input
                   aria-label="Rejection reason"
                   autoFocus
+                  disabled={busy}
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
                 />
@@ -1362,7 +1399,10 @@ function ApprovalDetail({
                 <button
                   className="secondary"
                   disabled={decisionState === "rejecting"}
-                  onClick={() => setDecisionState("idle")}
+                  onClick={() => {
+                    setDecisionState("idle");
+                    requestAnimationFrame(() => rejectButton.current?.focus());
+                  }}
                   type="button"
                 >
                   Cancel
@@ -1373,7 +1413,11 @@ function ApprovalDetail({
         </div>
       )}
       <details className="approval-technical-details">
-        <summary>Technical details and integrity evidence</summary>
+        <summary>
+          <ChevronRight size={18} aria-hidden="true" />
+          <span>Technical details and integrity evidence</span>
+          {editable && <small>Edit input JSON</small>}
+        </summary>
         <section
           className="payload-section"
           aria-labelledby="approval-input-heading"
@@ -1394,10 +1438,25 @@ function ApprovalDetail({
               <strong>Proposed approved input</strong>
               <textarea
                 aria-label="Approved input JSON"
+                aria-describedby={
+                  parsedInput.ok ? undefined : "approval-input-error"
+                }
+                aria-invalid={!parsedInput.ok}
+                spellCheck={false}
                 disabled={!editable || busy || reviewLoading}
                 value={inputText}
                 onChange={(event) => setDraft(event.target.value)}
               />
+              {editable && draft !== null && (
+                <button
+                  className="secondary"
+                  disabled={busy || reviewLoading}
+                  onClick={() => setDraft(null)}
+                  type="button"
+                >
+                  Restore original input
+                </button>
+              )}
               <small>
                 {masked
                   ? "Some fields are hidden. Only the original input can be approved."
@@ -1405,12 +1464,14 @@ function ApprovalDetail({
                     ? "This proposal requires the original input."
                     : "Edits are retained beside the original payload."}
               </small>
-              <small>
-                {edited ? "Edited" : "Proposed"} input hash:{" "}
-                {approval.approvedInputHash ??
-                  (edited ? proposedInputHash : approval.originalInputHash) ??
-                  "computed when submitted"}
-              </small>
+              {parsedInput.ok && (
+                <small>
+                  {edited ? "Edited" : "Proposed"} input hash:{" "}
+                  {approval.approvedInputHash ??
+                    (edited ? proposedInputHash : approval.originalInputHash) ??
+                    "computed when submitted"}
+                </small>
+              )}
             </article>
           </div>
           <dl className="detail-grid approval-evidence-grid">
@@ -1476,11 +1537,93 @@ function ContentInfluence({
   );
 }
 
+function ApprovalPreview({
+  edited,
+  input,
+  masked,
+  pending,
+  toolName,
+}: {
+  edited: boolean;
+  input: JsonObject;
+  masked: boolean;
+  pending: boolean;
+  toolName: string;
+}) {
+  const email = toolName === "gmail.send_email";
+  const file = toolName === "local.write_note";
+  const labels: Record<string, string> = email
+    ? {
+        to: "To",
+        ...(isRecipientValue(input.cc) && { cc: "Cc" }),
+        ...(isRecipientValue(input.bcc) && { bcc: "Bcc" }),
+        subject: "Subject",
+        body: "Body",
+      }
+    : file
+      ? { fileName: "Filename", content: "Content" }
+      : {};
+  // A familiar tool name doesn't constrain the fields a runner might use.
+  const other = Object.entries(input).filter(
+    ([key]) => !Object.hasOwn(labels, key),
+  );
+  const title = email ? "Email" : file ? "File" : "Tool input";
+  return (
+    <section className="approval-preview" aria-labelledby="preview-heading">
+      <div className="approval-preview-heading">
+        <h2 id="preview-heading">
+          {title}
+          {pending && (email || file) && " waiting for review"}
+        </h2>
+        {edited && (
+          <Status label="Edited in technical details" tone="pending" />
+        )}
+      </div>
+      {(email || file) && (
+        <dl>
+          {Object.entries(labels).map(([key, label]) => (
+            <div key={key}>
+              <dt>{label}</dt>
+              <dd>
+                {email &&
+                ["to", "cc", "bcc"].includes(key) &&
+                Array.isArray(input[key]) &&
+                isRecipientValue(input[key])
+                  ? input[key].join("\n")
+                  : readableInputValue(input[key])}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {other.length > 0 ? (
+        <>
+          {(email || file) && <strong>Additional input</strong>}
+          <pre>{prettyJson(Object.fromEntries(other))}</pre>
+        </>
+      ) : !email && !file ? (
+        <p>No arguments supplied.</p>
+      ) : null}
+      {masked && pending && (
+        <p className="approval-safety-note">
+          Some values are hidden. Approval includes the full original input.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function isRecipientValue(value: unknown): value is string | string[] {
+  const address = (entry: unknown) =>
+    typeof entry === "string" && entry.trim() !== "";
+  return Array.isArray(value)
+    ? value.length > 0 && value.every(address)
+    : address(value);
+}
+
 function readableInputValue(value: unknown): string {
-  if (typeof value === "string" && value.trim()) return value;
-  if (typeof value === "number" || typeof value === "boolean")
-    return String(value);
-  return "Not provided";
+  if (value === undefined) return "Not provided";
+  return typeof value === "string" && value.trim() ? value : prettyJson(value);
 }
 
 function isTerminalToolCallStatus(status: ToolCallRecord["status"]): boolean {
@@ -1504,7 +1647,9 @@ function RunnerQueue({ data }: { data: DashboardData }) {
                 <Status
                   label={entry.status}
                   tone={
-                    entry.status === "failed" || entry.status === "expired"
+                    entry.status === "failed" ||
+                    entry.status === "expired" ||
+                    entry.status === "stale"
                       ? "bad"
                       : entry.status === "waiting"
                         ? "pending"
@@ -1512,6 +1657,9 @@ function RunnerQueue({ data }: { data: DashboardData }) {
                   }
                 />
               </div>
+              {entry.status === "stale" && (
+                <p>Policy changed. This grant can no longer be used.</p>
+              )}
               <dl className="detail-grid">
                 <div>
                   <dt>Grant</dt>
@@ -1549,11 +1697,14 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
   const [query, setQuery] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const search = query.trim();
+  const selectedId = events.find((event) => event.toolCallId === search)?.toolCallId;
+  const canExport = !search || Boolean(selectedId);
   async function exportEvents(format: "json" | "siem") {
     setExporting(true);
     setExportError("");
     try {
-      await downloadAudit(format);
+      await downloadAudit(format, selectedId);
     } catch (error) {
       setExportError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -1561,7 +1712,10 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
     }
   }
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const groups = useMemo(() => groupAudit(events, query), [events, query]);
+  const groups = useMemo(
+    () => groupAudit(events, search, selectedId),
+    [events, search, selectedId],
+  );
   return (
     <section
       className="panel page-panel audit-page"
@@ -1586,7 +1740,7 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
           <button
             className="secondary"
             type="button"
-            disabled={exporting}
+            disabled={exporting || !canExport}
             onClick={() => void exportEvents("json")}
           >
             Export JSON
@@ -1594,26 +1748,40 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
           <button
             className="secondary"
             type="button"
-            disabled={exporting}
+            disabled={exporting || !canExport}
             onClick={() => void exportEvents("siem")}
           >
             Export SIEM
           </button>
         </div>
       </div>
+      <p className="audit-scope" role="status">
+        Search covers the latest 500 events.{" "}
+        {selectedId
+          ? "Exports include the full history for this tool call."
+          : search
+            ? "Enter an exact tool call ID to export one call, or clear the search to export all."
+            : "Exports include the full audit log."}
+      </p>
       {exportError && <p role="alert">{exportError}</p>}
       {groups.length ? (
         <div className="audit-group-list">
           {groups.map((group) => {
             const expanded = open.has(group.id);
+            const toolName = group.events.find(
+              (event) => typeof event.data?.toolName === "string",
+            )?.data.toolName;
+            const latest = group.events.at(-1)!;
             return (
               <article className="audit-group" key={group.id}>
                 <div className="audit-group-header">
                   <div>
-                    <strong>{group.id}</strong>
+                    <strong>
+                      {typeof toolName === "string" ? toolName : group.id}
+                    </strong>
+                    {typeof toolName === "string" && <span>{group.id}</span>}
                     <span>
-                      {group.events.length} lifecycle{" "}
-                      {group.events.length === 1 ? "event" : "events"}
+                      {latest.type} · {formatDate(latest.timestamp, true)}
                     </span>
                   </div>
                   <button
@@ -1635,7 +1803,7 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
                       <details className="timeline-event" key={event.id}>
                         <summary>
                           <code>{event.type}</code>
-                          <span>{formatDate(event.timestamp)}</span>
+                          <span>{formatDate(event.timestamp, true)}</span>
                         </summary>
                         <pre>{prettyJson(event)}</pre>
                       </details>
@@ -1918,7 +2086,7 @@ function DemoLab({
             sessionId={route.sessionId}
             sessionStartedAt={localStatus?.startedAt}
           />
-          <QuickstartAuditProof ready={localProofReady} />
+          <QuickstartAuditProof ready={localProofReady} guided={route.guided} />
         </>
       ) : (
         <ChatGptTunnelPanel
@@ -1928,10 +2096,12 @@ function DemoLab({
         />
       )}
       {launchedLocally && chooser}
-      <p className="quickstart-real-tool-link">
-        Already completed the demo?{" "}
-        <a href="#/connect">Connect your first real tool →</a>
-      </p>
+      {!localProofReady && (
+        <p className="quickstart-real-tool-link">
+          Already completed the demo?{" "}
+          <a href="#/connect">Connect your first real tool →</a>
+        </p>
+      )}
     </>
   );
 }
@@ -2934,6 +3104,7 @@ function PendingChatGptApproval({
 
 function QuickstartAuditProof({
   chatGptProof,
+  guided,
   onVerifiedChange,
   onStartNewProof,
   ready,
@@ -2947,6 +3118,7 @@ function QuickstartAuditProof({
   };
   onVerifiedChange?: (valid: boolean) => void;
   onStartNewProof?: () => void;
+  guided?: boolean;
   ready: boolean;
 }) {
   const [verification, setVerification] = useState<AuditVerification | null>(
@@ -2990,6 +3162,13 @@ function QuickstartAuditProof({
   }, [ready, verify, onVerifiedChange]);
 
   const verified = ready && verification?.valid === true;
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (guided && verified && document.activeElement === document.body) {
+      resultHeading.current?.focus({ preventScroll: true });
+      resultHeading.current?.scrollIntoView?.({ block: "center" });
+    }
+  }, [guided, verified]);
   const emailOutcome =
     chatGptProof?.email?.status === "rejected"
       ? "Email rejected by you; no execution occurred."
@@ -3081,7 +3260,7 @@ function QuickstartAuditProof({
     >
       <div>
         <span className="command-kicker">Final proof</span>
-        <h3 id="quickstart-proof-heading">
+        <h3 id="quickstart-proof-heading" ref={resultHeading} tabIndex={-1}>
           {verified
             ? verification.partial
               ? "Quickstart complete: recent audit events verified"
@@ -3089,9 +3268,9 @@ function QuickstartAuditProof({
             : verification && !verification.valid
               ? "Tool outcomes observed, but audit verification failed"
               : ready
-                ? "Verifying final audit custody"
+                ? "Checking the audit chain"
                 : chatGptProof
-                  ? "Waiting for exact current-session audit evidence"
+                  ? "Waiting for this session’s audit events"
                   : "Audit proof unlocks after the lifecycle"}
         </h3>
         <p>
@@ -3101,7 +3280,7 @@ function QuickstartAuditProof({
               : `${verification.checked} append-only events form a valid local hash chain.`
             : verification && !verification.valid
               ? `${verification.errors?.length ?? "Unknown"} audit-chain errors were found.`
-              : "Verify the local hash chain, then inspect the human-readable lifecycle evidence."}
+              : "Complete all three steps to check the events in the audit log."}
         </p>
         {error && <small className="field-error">{error}</small>}
       </div>
@@ -3115,13 +3294,13 @@ function QuickstartAuditProof({
           {loading
             ? "Verifying…"
             : verified
-              ? "Verified"
+              ? "Verify again"
               : verification
                 ? "Retry verification"
                 : "Verify audit chain"}
         </button>
         {verified && !chatGptProof && (
-          <a className="text-link" href="#/connect">
+          <a className="button-link" href="#/connect">
             Write a file with approval
           </a>
         )}
@@ -3387,7 +3566,11 @@ function trustedQuickstartContext(
   return { journey: "chatgpt", sessionId };
 }
 function isQuickstartCall(call: ToolCallRecord): boolean {
-  return isTunnelCall(call) || call.metadata?.demo === "customer-support-agent";
+  return (
+    isTunnelCall(call) ||
+    (call.metadata?.demo === "customer-support-agent" &&
+      call.actionEnvelope?.executionMode !== "external_grant")
+  );
 }
 function localDemoQuickstartContext(
   call: ToolCallRecord,
@@ -3416,10 +3599,24 @@ function hasTunnelActivity(data: DashboardData) {
   return data.toolCalls.some(isTunnelCall);
 }
 function findWaitingApproval(data: DashboardData, route: CommunityRoute) {
+  const demo =
+    route.name === "demo"
+      ? route
+      : route.name === "approvalDetail"
+        ? route.returnTarget
+        : undefined;
   const candidates = data.pendingApprovals.flatMap((approval) => {
     const toolCall = data.toolCalls.find(
       (call) => call.id === approval.toolCallId,
     );
+    if (demo && toolCall) {
+      if (!isQuickstartCall(toolCall)) return [];
+      const tunnel = trustedQuickstartContext(toolCall);
+      if ((demo.journey ?? "local") !== (tunnel?.journey ?? "local")) return [];
+      const session =
+        tunnel?.sessionId ?? toolCall.metadata.demoQuickstartSessionId;
+      if (demo.sessionId !== session) return [];
+    }
     return toolCall
       ? [
           {
@@ -3433,9 +3630,7 @@ function findWaitingApproval(data: DashboardData, route: CommunityRoute) {
   return (
     candidates.find(
       ({ toolCall }) =>
-        toolCall.toolName === "gmail.send_email" &&
-        (isTunnelCall(toolCall) ||
-          toolCall.metadata?.demo === "customer-support-agent"),
+        toolCall.toolName === "gmail.send_email" && isQuickstartCall(toolCall),
     ) ?? candidates[0]
   );
 }
@@ -3447,7 +3642,7 @@ function quickstartReturnForCall(
   if (trustedContext) {
     return `#/demo?journey=${trustedContext.journey}&session=${encodeURIComponent(trustedContext.sessionId)}`;
   }
-  if (call.metadata?.demo === "customer-support-agent") {
+  if (isQuickstartCall(call)) {
     const localContext = localDemoQuickstartContext(call);
     const routeSession =
       route.name === "demo" && route.journey !== "chatgpt"
@@ -3461,7 +3656,7 @@ function quickstartReturnForCall(
       localContext?.guided || (route.name === "demo" && route.guided);
     return guided ? `${base}&guided=1` : base;
   }
-  return route.name === "demo" ? "#/demo" : undefined;
+  return undefined;
 }
 function approvalHref(id: string, returnTo?: string): string {
   const base = `#/approvals/${encodeURIComponent(id)}`;
@@ -3632,17 +3827,21 @@ function lifecycleState(data: DashboardData) {
     complete: hasLocalProof(data, search, email, deletion, sessionId),
   };
 }
-function groupAudit(events: AuditEvent[], query: string) {
-  const needle = query.trim().toLowerCase();
-  const filtered = needle
-    ? events.filter((event) =>
-        JSON.stringify(event).toLowerCase().includes(needle),
-      )
-    : events;
+function groupAudit(events: AuditEvent[], query: string, selectedId?: string) {
+  const needle = query.toLowerCase();
+  const filtered = selectedId
+    ? events.filter((event) => event.toolCallId === selectedId)
+    : needle
+      ? events.filter((event) =>
+          JSON.stringify(event).toLowerCase().includes(needle),
+        )
+      : events;
   const groups = new Map<string, AuditEvent[]>();
   for (const event of filtered) {
     const id = event.toolCallId ?? event.approvalId ?? "gateway";
-    groups.set(id, [...(groups.get(id) ?? []), event]);
+    const group = groups.get(id);
+    if (group) group.push(event);
+    else groups.set(id, [event]);
   }
   return [...groups.entries()]
     .map(([id, groupEvents]) => ({
@@ -3676,7 +3875,34 @@ function parseJsonObject(
   source: string,
 ): { ok: true; value: JsonObject } | { error: string; ok: false } {
   try {
-    const value = JSON.parse(source) as unknown;
+    // JSON.parse keeps only the last value of repeated fields. Each colon
+    // outside a string must correspond to one retained object member.
+    let fields = 0;
+    let quoted = false;
+    for (let i = 0; i < source.length; i++) {
+      if (quoted && source[i] === "\\") i++;
+      else if (source[i] === '"') quoted = !quoted;
+      else if (!quoted && source[i] === ":") fields++;
+    }
+    let outOfRange = false;
+    const value = JSON.parse(
+      source,
+      (_key, item: unknown, context?: { source?: string }) => {
+        if (item && typeof item === "object" && !Array.isArray(item))
+          fields -= Object.keys(item).length;
+        if (
+          typeof item === "number" &&
+          (!Number.isFinite(item) ||
+            (Number.isInteger(item) && !Number.isSafeInteger(item)) ||
+            (item === 0 && /^-?[0.]*[1-9]/u.test(context?.source ?? "")))
+        ) outOfRange = true;
+        return item;
+      },
+    ) as unknown;
+    if (fields)
+      return { error: "Input JSON contains duplicate keys.", ok: false };
+    if (outOfRange)
+      return { error: "A number in the input is out of range.", ok: false };
     if (!value || typeof value !== "object" || Array.isArray(value))
       return { error: "Input JSON must be an object.", ok: false };
     return { ok: true, value: value as JsonObject };
@@ -3725,13 +3951,13 @@ function redact(value: unknown): unknown {
     ]),
   );
 }
-function formatDate(value: string) {
+function formatDate(value: string, seconds = false) {
   const date = new Date(value);
   return Number.isNaN(date.valueOf())
     ? value
     : new Intl.DateTimeFormat(undefined, {
         dateStyle: "medium",
-        timeStyle: "short",
+        timeStyle: seconds ? "medium" : "short",
       }).format(date);
 }
 

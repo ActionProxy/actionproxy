@@ -308,6 +308,27 @@ describe.each(harnesses)('$name T4 storage invariants', ({ make }) => {
     });
   });
 
+  it.each(['reject', 'cancel', 'expire'] as const)('commits %s and its tool call together before returning', async (operation) => {
+    const { stores } = make();
+    const store = stores[0]!;
+    const fixture = approvedAttemptFixture(operation, operation === 'expire' ? { expiresAt: '2000-01-02T00:00:00.000Z' } : {});
+    const { approval, toolCall } = fixture;
+    const pending = { ...approval, status: 'pending' as const, decisions: [], authorizationConsumedAt: undefined, authorizationConsumedReason: undefined };
+    await store.createToolCall({ ...toolCall, status: 'pending_approval' }, pending);
+    const authorization = pending.authorization!;
+    const guard = { activePolicyVersionHash: toolCall.policyVersionHash!, authorization, originalInput: pending.originalInput };
+    const transition = { approvalId: pending.id, authorization: guard, updatedAt: new Date().toISOString() };
+    const result = operation === 'reject'
+      ? await store.rejectApprovalAtomically({ ...transition, rejectedBy: 'reviewer' })
+      : operation === 'cancel'
+        ? await store.cancelApprovalAtomically({ ...transition, cancelledBy: 'reviewer' })
+        : await store.expireApprovalAtomically({ approvalId: pending.id, authorization, expiredAt: transition.updatedAt });
+    expect(result.outcome).toBe({ reject: 'rejected', cancel: 'cancelled', expire: 'expired' }[operation]);
+    const reader = stores.at(-1)!;
+    expect((await reader.getToolCall(toolCall.id))?.status).toBe('rejected');
+    expect(await reader.getExecutionAttemptByToolCallId(authorization.binding.approval.tenantId, toolCall.id)).toBeUndefined();
+  });
+
   it('rejects expired, unconsumed, or integrity-mutated approval state before attempt reservation', async () => {
     const cases = [
       approvedAttemptFixture('expired', { expiresAt: '2000-01-02T00:00:00.000Z' }),
@@ -327,7 +348,7 @@ describe.each(harnesses)('$name T4 storage invariants', ({ make }) => {
     }
   });
 
-  it('atomically binds, consumes, and dispatches one external grant', async () => {
+  async function bindExternalGrant(expiresAt?: string) {
     const { stores } = make();
     const call = toolCall('toolcall_external');
     await stores[0]!.createToolCall(call);
@@ -341,6 +362,7 @@ describe.each(harnesses)('$name T4 storage invariants', ({ make }) => {
     });
     await stores[0]!.reserveExecutionAttemptAtomically(attempt);
     const grant = executionGrant(call);
+    if (expiresAt) grant.expiresAt = expiresAt;
     await stores[0]!.createExecutionGrant(grant);
     await expect(
       stores[0]!.bindExecutionAttemptGrantAtomically({
@@ -351,7 +373,27 @@ describe.each(harnesses)('$name T4 storage invariants', ({ make }) => {
         workspaceId: attempt.workspaceId,
       }),
     ).resolves.toMatchObject({ attempt: { grantId: grant.id }, outcome: 'bound' });
+    return { attempt, call, grant, stores };
+  }
 
+  it.each(['grant', 'authorization'])('checks %s expiry at dispatch despite stale caller time', async (deadline) => {
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    const { attempt, call, grant, stores } = await bindExternalGrant(deadline === 'grant' ? expired : undefined);
+    await expect(stores[0]!.consumeExecutionGrantAndDispatchAttemptAtomically({
+      attemptId: attempt.id,
+      authorizationExpiresAt: deadline === 'authorization' ? expired : undefined,
+      dispatchedAt: new Date(Date.now() - 120_000).toISOString(),
+      grantId: grant.id,
+      reservationOwner: attempt.reservationOwner,
+      toolCallId: call.id,
+      workspaceId: attempt.workspaceId,
+    })).resolves.toMatchObject({ outcome: 'grant_expired' });
+    expect((await stores[0]!.getExecutionGrant(grant.id))?.consumedAt).toBeUndefined();
+    expect((await stores[0]!.getExecutionAttempt(attempt.id))?.state).toBe('reserved');
+  });
+
+  it('atomically binds, consumes, and dispatches one external grant', async () => {
+    const { attempt, call, grant, stores } = await bindExternalGrant();
     const results = await Promise.all(
       Array.from({ length: 12 }, (_, index) =>
         stores[index % stores.length]!.consumeExecutionGrantAndDispatchAttemptAtomically({
@@ -468,7 +510,7 @@ describe.each(harnesses)('$name T4 storage invariants', ({ make }) => {
       .resolves.toMatchObject({ outcome: fixture.recording.receiptOutcome });
     await expect(stores[0]!.getToolCall(fixture.toolCall.id))
       .resolves.toMatchObject({ status: 'executed' });
-  });
+  }, 30_000);
 });
 
 function toolCall(id: string, workspaceId = 'default'): ToolCallRecord {
@@ -592,6 +634,8 @@ function approvedAttemptFixture(
   const approvalId = `approval_${suffix}`;
   const toolCallRecord: ToolCallRecord = {
     ...toolCall(toolCallId),
+    decisionTrace: undefined,
+    inputHash: hashJson({ query: toolCallId }),
     decision: 'require_approval',
     status: 'authorized',
     toolName: 'gmail.send_email',

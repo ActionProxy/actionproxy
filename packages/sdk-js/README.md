@@ -80,7 +80,8 @@ try {
   });
   console.log(toolCall.id, toolCall.status);
 } catch (error) {
-  console.error(error.toolCall?.status ?? error.message);
+  const status = error.toolCall?.status;
+  console.error(status === "rejected" || status === "blocked" ? status : error.message);
   process.exitCode = 1;
 } finally {
   console.log("Callback calls:", calls);
@@ -182,10 +183,19 @@ before any further action. The following details apply to the source build.
 - `ActionProxyReplayError` extends `ActionProxyExternalActionError`. A
   completed same-key replay skips the callback. Inspect `toolCall` and the
   optional `storedResult`, which may be redacted.
+- If the grant consumption response is lost, the callback stays idle.
+  `ActionProxyExternalActionError` includes the action and grant IDs in
+  its message, the authorized `toolCall` and the original `causeError`.
+  Check `client.listExecutionAttempts(error.toolCall.id)` before retrying.
+  Explicit gateway rejections such as HTTP 409 raise `ActionProxyApiError`.
 - After dispatch, `ActionProxyExternalActionError.execution` includes
   `grantId`, `downstreamStatus` and `reportConfirmed`. If both operations
   failed, `causeError` holds the callback error and `execution.reportingError`
   holds the reporting error.
+- A custom client must return the complete consumed grant with both its
+  consumption and outcome responses. The runner checks the action, tool,
+  input and policy hashes, timestamps and any receipt IDs and hashes before
+  confirming the outcome.
 - With `gatedTool` polling enabled, a previous pending approval is preserved
   as `submittedApproval` after the call leaves the pending state.
 

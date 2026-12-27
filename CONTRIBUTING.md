@@ -39,6 +39,13 @@ Tests live beside the code. Run the smallest relevant check first.
 | MCP | [Stdio wrapper](packages/mcp-wrapper/src/wrap-server.ts) | `corepack pnpm --filter @actionproxy/mcp-wrapper test` |
 | Launcher | [First run](scripts/first-run.mjs) | `corepack pnpm test:first-run` |
 
+To run a single regression file, use the package's Vitest command from the
+repository root. For example, check the approval and execution lifecycle.
+
+```bash
+corepack pnpm --filter @actionproxy/server exec vitest run src/services/action-gate.test.ts
+```
+
 For behavior changes, add a regression test with synthetic inputs. A change
 to approval handling should show what happens before and after the decision,
 including the case where the reviewer rejects the call. Preserve both the
@@ -62,6 +69,18 @@ corepack pnpm build
 corepack pnpm --filter @actionproxy/web exec playwright install chromium
 corepack pnpm test:e2e:community
 ```
+
+For storage changes, set `ACTIONPROXY_TEST_POSTGRES_URL` to a disposable
+Postgres 16 database and run `corepack pnpm test:postgres:no-skip`. This
+suite applies migrations and writes fixtures. Use a dedicated database.
+An ordinary test run without that variable skips the Postgres cases.
+
+To check an external effect end to end, follow the
+[file example](examples/external-runner/approved-file/README.md).
+Record the action ID, approved arguments and actual invocation count.
+The first receipt of a grant and a successful provider result are separate
+events. Include [interrupted runs](docs/TROUBLESHOOTING.md#a-request-timed-out-or-the-runner-stopped)
+in any change to retries.
 
 ### Refresh the public manifest
 

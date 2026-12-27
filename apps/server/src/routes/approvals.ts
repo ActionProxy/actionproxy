@@ -1,17 +1,16 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ActionProxyService } from '../services/action-gate';
-import type { ActionEnvelope, ApprovalDecisionRecord, ApprovalDeliveryRecord, ApprovalRecord, ToolCallRecord } from '../models';
+import type { ApprovalDecisionRecord, ApprovalDeliveryRecord, ApprovalRecord, ToolCallRecord } from '../models';
 import {
-  redactJsonObject,
+  redactEnvelope,
   redactJsonObjectAtPath,
-  redactToolCallResult,
+  redactToolCall,
   type RedactionOptions,
 } from '../security/redaction';
 import { hashJson } from '../security/crypto';
 import { requireScope } from '../security/scopes';
-import { isModelVisibleResultWithheld, WITHHELD_MODEL_RESULT_MESSAGE } from '../security/result-visibility';
-import { authContext, mapKnownError } from './route-utils';
+import { authContext, mapKnownError, rejectAmbiguousJson } from './route-utils';
 
 const approvalSlaMs = 4 * 60 * 60 * 1000;
 
@@ -29,6 +28,7 @@ const approveSchema = z
       .optional(),
     editedInput: z.record(z.string(), z.unknown()).nullable().optional(),
   })
+  .strict()
   .superRefine((input, context) => {
     if (!approvalInputRepresentationsConflict(input)) return;
     context.addIssue({
@@ -87,7 +87,7 @@ export async function registerApprovalRoutes(
           return {
             ...redactApproval(approval, redaction),
             deliveries,
-            operations: approvalOperations(approval, toolCall, deliveries),
+            operations: approvalOperations(approval, redactToolCall(toolCall, redaction), deliveries),
           };
         }),
       ),
@@ -103,13 +103,14 @@ export async function registerApprovalRoutes(
         actionProxy.listApprovalDeliveries(approval.id, auth),
         actionProxy.getToolCall(approval.toolCallId, auth),
       ]);
+      const visibleCall = redactToolCall(toolCall, redaction);
       return {
         approval: {
           ...redactApproval(approval, redaction),
           deliveries,
-          operations: approvalOperations(approval, toolCall, deliveries),
+          operations: approvalOperations(approval, visibleCall, deliveries),
         },
-        toolCall: redactToolCall(toolCall, redaction),
+        toolCall: visibleCall,
       };
     } catch (error) {
       return mapKnownError(reply, error);
@@ -123,10 +124,7 @@ export async function registerApprovalRoutes(
       const review = await actionProxy.getApprovalReview(params.id, auth);
       return {
         ...review,
-        actionEnvelope: {
-          ...review.actionEnvelope,
-          input: redactJsonObjectAtPath(review.actionEnvelope.input, 'input', redaction),
-        },
+        actionEnvelope: redactEnvelope(review.actionEnvelope, redaction),
         approval: redactApproval(review.approval, redaction),
         preparedAction: review.preparedAction
           ? {
@@ -150,7 +148,7 @@ export async function registerApprovalRoutes(
     }
   });
 
-  app.post('/v1/approvals/:id/approve', async (request, reply) => {
+  app.post('/v1/approvals/:id/approve', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:approve');
     const params = z.object({ id: z.string() }).parse(request.params);
     const parsed = approveSchema.safeParse(request.body);
@@ -168,7 +166,7 @@ export async function registerApprovalRoutes(
 
   await options.registerRevisionRoute?.(app, actionProxy, redaction);
 
-  app.post('/v1/approvals/:id/reject', async (request, reply) => {
+  app.post('/v1/approvals/:id/reject', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:reject');
     const params = z.object({ id: z.string() }).parse(request.params);
     const parsed = rejectSchema.safeParse(request.body);
@@ -184,7 +182,7 @@ export async function registerApprovalRoutes(
     }
   });
 
-  app.post('/v1/approvals/:id/cancel', async (request, reply) => {
+  app.post('/v1/approvals/:id/cancel', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:reject');
     const params = z.object({ id: z.string() }).parse(request.params);
     const parsed = cancelSchema.safeParse(request.body);
@@ -200,7 +198,7 @@ export async function registerApprovalRoutes(
     }
   });
 
-  app.post('/v1/approvals/:id/notifications/resend', async (request, reply) => {
+  app.post('/v1/approvals/:id/notifications/resend', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:approve');
     const params = z.object({ id: z.string() }).parse(request.params);
 
@@ -238,33 +236,7 @@ export function redactApproval<T extends {
   };
 }
 
-export function redactToolCall<T extends ToolCallRecord>(
-  toolCall: T,
-  redaction: RedactionOptions,
-): T {
-  const withholdModelResult = isModelVisibleResultWithheld(toolCall);
-  return {
-    ...toolCall,
-    actionEnvelope: toolCall.actionEnvelope
-      ? {
-          ...toolCall.actionEnvelope,
-          input: redactJsonObjectAtPath(toolCall.actionEnvelope.input, 'input', redaction),
-        }
-      : undefined,
-    input: redactJsonObjectAtPath(toolCall.input, 'input', redaction),
-    metadata: redactJsonObject(toolCall.metadata, redaction),
-    error: withholdModelResult ? WITHHELD_MODEL_RESULT_MESSAGE : toolCall.error,
-    result: withholdModelResult
-      ? undefined
-      : isJsonObject(toolCall.result)
-        ? redactToolCallResult(toolCall.result, redaction)
-        : toolCall.result,
-  };
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+export { redactToolCall } from '../security/redaction';
 
 function approvalOperations(
   approval: ApprovalRecord,
