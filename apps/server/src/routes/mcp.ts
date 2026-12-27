@@ -274,7 +274,7 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRouteO
             _meta: { 'actionproxy/catalogRevision': catalogRevision },
             capabilities: { tools: { listChanged: false } },
             protocolVersion: MCP_PROTOCOL_VERSION,
-            serverInfo: { name: 'actionproxy', version: '0.1.1' },
+            serverInfo: { name: 'actionproxy', version: '0.2.0' },
           }),
           transport.maxResponseBytes,
         );

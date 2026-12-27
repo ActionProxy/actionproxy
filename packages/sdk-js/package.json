@@ -1,6 +1,6 @@
 {
   "name": "@actionproxy/sdk-js",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "TypeScript SDK for governing AI agent tool calls with ActionProxy policy, human approval, one-time grants, and audit",
   "keywords": [
     "actionproxy",

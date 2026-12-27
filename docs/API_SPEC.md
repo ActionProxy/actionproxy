@@ -1,6 +1,6 @@
 # API spec
 
-This document describes the ActionProxy Community v0.1 HTTP surface. The API is
+This document describes the ActionProxy Community v0.2 HTTP surface. The API is
 a developer preview and may receive additive changes before a stable release.
 
 ## Machine-readable contract
@@ -8,7 +8,7 @@ a developer preview and may receive additive changes before a stable release.
 The versioned machine-readable contract is
 [`openapi/actionproxy.openapi.json`](../openapi/actionproxy.openapi.json). It is
 OpenAPI 3.1, uses the JSON Schema draft 2020-12 dialect, and identifies the API
-as `0.1.1`. Its Community operation inventory is checked against the actual
+as `0.2.0`. Its Community operation inventory is checked against the actual
 Fastify route modules; static web routes and routes outside the Community
 boundary are excluded deliberately. Routes that exist only in an explicitly
 enabled mode carry an availability note instead of being presented as

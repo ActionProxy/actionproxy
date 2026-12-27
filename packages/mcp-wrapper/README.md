@@ -140,7 +140,7 @@ frozen install. Packing builds the wrapper.
 
 ```bash
 corepack pnpm --filter @actionproxy/mcp-wrapper pack \
-  --out actionproxy-mcp-wrapper-0.1.1.tgz
+  --out actionproxy-mcp-wrapper-0.2.0.tgz
 ```
 
 From your application directory, install the archive using its actual path.
@@ -148,7 +148,7 @@ Record the source revision and digest. The version alone cannot distinguish
 this build from the npm release.
 
 ```bash
-npm install /absolute/path/to/actionproxy/actionproxy-mcp-wrapper-0.1.1.tgz
+npm install /absolute/path/to/actionproxy/actionproxy-mcp-wrapper-0.2.0.tgz
 ```
 
 ### Released wrapper for legacy hosts

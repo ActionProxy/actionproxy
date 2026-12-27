@@ -2,7 +2,26 @@
 
 All notable public changes to ActionProxy are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.0
+
+### Upgrade notes
+
+- Use Node.js 24.23.0 or a later 24.x release. Before a self-hosted upgrade,
+  check the [authentication migration guide](docs/security/PQC_MIGRATION.md)
+  and provision a MAC keyring for nonlocal production deployments.
+- Review [custom storage requirements](docs/ARCHITECTURE.md#storage-adapter-compatibility)
+  and [policy compatibility](docs/POLICY_SPEC.md). Reconcile pending work
+  before resubmitting calls under changed policy rules.
+
+### Added
+
+- Follow the guided approval in the console through to an
+  [actual local file write](examples/external-runner/approved-file/).
+- Configure authentication profiles and verify readiness using the
+  [security guides](docs/SECURITY_MODEL.md).
+- Accept newline-delimited stdio messages alongside legacy framed MCP input.
+
+### Changed
 
 - Recheck edited arguments, policy identity and authorization deadlines at
   execution. Invalid conditions and ambiguous JSON now fail validation.

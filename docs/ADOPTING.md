@@ -32,7 +32,7 @@ registry container image. Build the gateway from source in a separate checkout.
 | [Community v0.1.1](https://github.com/ActionProxy/actionproxy/releases/tag/v0.1.1) and its npm packages | 22–24 | The wrapper requires legacy `Content-Length` headers from the host. |
 | This checkout and its [starters](#generate-a-safe-starter) | 24.23.0 or a later 24.x release | The wrapper also accepts newline-delimited messages. The SDK includes [additional recovery details](../packages/sdk-js/README.md#recovery-in-this-source-checkout). |
 
-The source packages still report `0.1.1`. Record the source revision and
+The source packages report `0.2.0`. Record the source revision and
 archive digest when building locally. For registry installs, verify the
 exact name, version, repository, integrity and provenance first. If you
 need both packages, check that both exact records resolve from npm.
@@ -262,7 +262,7 @@ isolation. Regenerate contracts from source when they change.
 To package this checkout directly after a frozen install, run
 
 ```bash
-corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.1.1.tgz
+corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.2.0.tgz
 ```
 
 Test both packed clients in a temporary consumer with

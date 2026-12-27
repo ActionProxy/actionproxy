@@ -35,7 +35,7 @@ async function main() {
   try {
     await peer.request('initialize', {
       capabilities: {},
-      clientInfo: { name: 'actionproxy-mcp-smoke-test', version: '0.1.1' },
+      clientInfo: { name: 'actionproxy-mcp-smoke-test', version: '0.2.0' },
       protocolVersion: '2025-06-18',
     });
     peer.notify('notifications/initialized', {});

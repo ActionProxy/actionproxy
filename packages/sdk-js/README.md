@@ -44,8 +44,7 @@ npm install --save-exact @actionproxy/sdk-js@0.1.1
 ```
 
 The npm release supports Node 22–24. To test the newer recovery behavior,
-use a [source tarball](#source-tarball-fallback) instead. Both packages can
-report the same version.
+use a [source tarball](#source-tarball-fallback) built from this checkout.
 
 ## Govern one downstream effect
 
@@ -205,13 +204,13 @@ From the reviewed ActionProxy checkout after the frozen install, pack the
 SDK. The package builds during packing.
 
 ```bash
-corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.1.1.tgz
+corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.2.0.tgz
 ```
 
 From your application directory, substitute the actual checkout path.
 
 ```bash
-npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.1.1.tgz
+npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.2.0.tgz
 ```
 
 Record the source revision and archive digest. A local path needs an

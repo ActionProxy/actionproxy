@@ -1,6 +1,6 @@
 {
   "name": "@actionproxy/mcp-wrapper",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "MCP stdio proxy for governing tool calls with ActionProxy policy, human approval, one-time grants, and audit",
   "keywords": [
     "actionproxy",
