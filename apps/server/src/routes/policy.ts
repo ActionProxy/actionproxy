@@ -189,7 +189,10 @@ export async function registerPolicyRoutes(
     };
   });
 
-  app.post('/v1/policy/simulate', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/policy/simulate', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const parsed = policySimulationSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
@@ -236,7 +239,10 @@ export async function registerPolicyRoutes(
     }
   });
 
-  app.put('/v1/policy', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.put('/v1/policy', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'policy:write');
     let nextPolicy: PolicyFile;
     try {

@@ -331,6 +331,48 @@ describe('enterprise security controls', () => {
     expect(third.statusCode).toBe(429);
   });
 
+  it('limits review and execution routes before authentication and JSON parsing', async () => {
+    app = await makeApp({ authMode: 'api_key', rateLimit: { max: 2, windowMs: 60_000 } });
+    const routes = [
+      ['GET', '/v1/tool-calls'],
+      ['GET', '/v1/authorized-actions'],
+      ['GET', '/v1/dashboard/overview'],
+      ['POST', '/v1/tool-calls/:id/remediation'],
+      ['POST', '/v1/policy/simulate'],
+      ['PUT', '/v1/policy'],
+      ['POST', '/v1/execution-grants/:id/consume'],
+      ['POST', '/v1/execution-grants/:id/outcome'],
+      ['POST', '/v1/approvals/:id/approve'],
+      ['POST', '/v1/approvals/:id/reject'],
+      ['POST', '/v1/approvals/:id/cancel'],
+      ['POST', '/v1/approvals/:id/notifications/resend'],
+    ] as const;
+
+    for (const [method, route] of routes) {
+      const url = (id: string) => route.replace(':id', id) + '?page=' + id;
+      for (const id of ['1', '2']) {
+        const denied = await app.inject({ method, url: url(id) });
+        expect(denied.statusCode, route).toBe(401);
+      }
+      // Different credentials, resource IDs and queries share the same route budget.
+      const limited = await app.inject({
+        method,
+        url: url('3'),
+        headers: { ...bootstrapHeaders(), 'content-type': 'application/json' },
+        ...(method === 'GET' ? {} : { payload: '{' }),
+      });
+      expect(limited.statusCode, route).toBe(429);
+      expect(limited.json(), route).toMatchObject({ error: 'rate_limited' });
+      const other = await app.inject({ method, url: url('4'), remoteAddress: '192.0.2.10' });
+      expect(other.statusCode, route).toBe(401);
+    }
+  });
+
+  it('rejects an invalid rate window in programmatic configuration', async () => {
+    await expect(makeApp({ rateLimit: { max: 1, windowMs: 0 } }))
+      .rejects.toThrow('ACTIONPROXY_RATE_LIMIT_WINDOW_MS');
+  });
+
   it('limits policy reads and audit verification before authentication or expensive work', async () => {
     app = await makeApp({ authMode: 'api_key', rateLimit: { max: 2, windowMs: 60_000 } });
     for (const url of ['/v1/policy', '/v1/audit/verify']) {

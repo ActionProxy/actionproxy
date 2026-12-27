@@ -32,7 +32,10 @@ export async function registerExecutionGrantRoutes(
   executionGrants: ExecutionGrantService,
   redaction: RedactionOptions = {},
 ): Promise<void> {
-  app.post('/v1/execution-grants/:id/consume', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/execution-grants/:id/consume', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'execution_grant:consume');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const parsed = consumeExecutionGrantSchema.safeParse(request.body);
@@ -65,7 +68,10 @@ export async function registerExecutionGrantRoutes(
     }
   });
 
-  app.post('/v1/execution-grants/:id/outcome', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/execution-grants/:id/outcome', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'execution_grant:consume');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const parsed = reportExecutionGrantOutcomeSchema.safeParse(request.body);

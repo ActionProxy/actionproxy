@@ -265,6 +265,19 @@ The design baseline is OWASP ASVS for application controls, OWASP API Security T
 - Body size limit, basic rate limiting, strict CORS allowlist, and security headers.
 - Local integration secret writes blocked in enterprise auth modes; enterprise secrets must come from environment or secret injection.
 
+## Request limits
+
+The gateway counts requests before authentication and body parsing. The
+default is 600 requests per 60 seconds, per client IP, HTTP method and route
+template. Changing a resource ID, query string or credential does not reset
+the counter. The gateway returns HTTP 429 when the budget is exhausted.
+`ACTIONPROXY_RATE_LIMIT_MAX` and `ACTIONPROXY_RATE_LIMIT_WINDOW_MS` must
+be positive safe integers. Invalid values stop startup.
+
+Counters are local to one process and reset on restart. Clients behind one
+proxy may share a budget. Enforce additional limits at the trusted ingress
+when traffic is distributed or client addresses are shared.
+
 ## Operational boundaries
 
 Redaction applies when the API projects records. The active policy can mask

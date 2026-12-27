@@ -13,6 +13,8 @@ All notable public changes to ActionProxy are documented here. The format is bas
 - Apply current redaction rules to related evidence. Show additional
   arguments and external effects before review, and scope audit downloads
   to an exact tool call when selected.
+- Validate the request budget and window at startup. Both rate limit
+  settings require positive safe integers.
 - Preserve demo policy edits in the Compose volume. Policy writes replace
   the YAML atomically and require write access to its directory.
 

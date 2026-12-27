@@ -73,7 +73,7 @@
     {
       "mode": "100644",
       "path": "CHANGELOG.md",
-      "sha256": "68cd7c1327162dc749d21a581f47beb3c08da1522a6caeadee17100b68bead36"
+      "sha256": "8ff6481b928e29f761fcb982ae67647ec43fcc66a764eac9b6e428fa98b46e9f"
     },
     {
       "mode": "100644",
@@ -153,12 +153,12 @@
     {
       "mode": "100644",
       "path": "apps/server/src/config.test.ts",
-      "sha256": "ecf130e0003e63b5dde1b023bbbcf3d36b1408d1ad719a6fa6e2afed2674ea63"
+      "sha256": "60cb0998f8ad6a6b6219ade239b1696629eb7cc45108427d8f1cfc4bda6d42f2"
     },
     {
       "mode": "100644",
       "path": "apps/server/src/config.ts",
-      "sha256": "7786a08d56df05e00300df5a4fa45a76b8063aa28796c66b0a7b02e6b1fd9d3c"
+      "sha256": "e5cda318d767c05268037b05bb4596548c029d6479b56d7017d9af193ae68dc4"
     },
     {
       "mode": "100644",
@@ -423,7 +423,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/approvals.ts",
-      "sha256": "73a936b82ed9d311f577c837031939cccd96ea90c1e2742a9431a5d2c56b5e7c"
+      "sha256": "fa9cb1018f403a262d283187ecffdfdac7ec3a8e7699f7c087c14d1724253160"
     },
     {
       "mode": "100644",
@@ -458,7 +458,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/authorized-actions.ts",
-      "sha256": "cf71111c015c2c13d6319f36c9eb9d971deb2eaa832ead9fafbdaa1599b6f439"
+      "sha256": "62091b1272284def6995c72d04a8c2961cc08b27cdac9e659b193610a64398fc"
     },
     {
       "mode": "100644",
@@ -468,7 +468,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/dashboard.ts",
-      "sha256": "646c616853cbe13b76a706f45f98e78f4043d93d4acba7f325d0f61748c5b83d"
+      "sha256": "70348c634442f6c34aa81593ef488c413ab31ec0f8e569ddbdbcc0f327b41fdd"
     },
     {
       "mode": "100644",
@@ -478,7 +478,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/execution-grants.ts",
-      "sha256": "e7d3d7074a9e255bd25dd24d7ff3faf1bab816215b0da1976d66e9381f1e4c69"
+      "sha256": "41d188e07f079ff5343942cc4bf55fbe57e06288a34e86bd3156d7fb77c824cc"
     },
     {
       "mode": "100644",
@@ -528,7 +528,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/mcp.ts",
-      "sha256": "3763e7421932dcbb01524bfc2ff576f85bad1c026192920ae1aecd59577c12fa"
+      "sha256": "bebea883a0129fae1f0e7a5606f1d1d6aa8745e754bf3a85bd53f490fe3a3db0"
     },
     {
       "mode": "100644",
@@ -543,7 +543,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/policy.ts",
-      "sha256": "77ca6e6ad9a9bb9c848fc229ffba4d41715c44c937067f6fff00a5d4a4ec36c9"
+      "sha256": "99b98e85d0d4d4d7e837ce841bd957ac95d41b862c479500ef0f2e3a3e51b1e3"
     },
     {
       "mode": "100644",
@@ -588,7 +588,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/routes/tool-calls.ts",
-      "sha256": "d8c53af05870c189b147b8919f6d7f1aa21bb13c1d06734c1565607385fdf680"
+      "sha256": "7a79421b13837d0f64134b12c77d7835210cdeaecc619981a128793b098d3929"
     },
     {
       "mode": "100644",
@@ -643,7 +643,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/security/enterprise-security.test.ts",
-      "sha256": "71bbcb3d4ccd479642d02bd2b16aacd29b0a2b3dae7f62d84fbd7a1de410a187"
+      "sha256": "36a9f3825cc007e578bbfdb5876ae4d7cdd4792d929ff4c366f4218ca31bd452"
     },
     {
       "mode": "100644",
@@ -658,7 +658,7 @@
     {
       "mode": "100644",
       "path": "apps/server/src/security/http-security.ts",
-      "sha256": "ae1d7647f4a07709c32f115d152f9756692c235037df72bf3c0cfee3822a0028"
+      "sha256": "24804d8891e24c8f82d5f8b8f62b5060adac701f9ea39350b4e349316cd93cee"
     },
     {
       "mode": "100644",
@@ -1203,7 +1203,7 @@
     {
       "mode": "100644",
       "path": "docs/SECURITY_MODEL.md",
-      "sha256": "39f1d27a70e6703affbd70ce340e306ecc21740c53074456f0cca8d0c8d40906"
+      "sha256": "d2a7f4bc2e0cf7951898851f5ac1ead69b1e8fc1ae289a256adc7ec8aa7a60e7"
     },
     {
       "mode": "100644",

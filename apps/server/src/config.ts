@@ -244,8 +244,8 @@ export function loadConfig(): AppConfig {
         scopesClaim: productEnv('OIDC_SCOPES_CLAIM') ?? 'scope',
       },
       rateLimit: {
-        max: numberEnv(productEnv('RATE_LIMIT_MAX'), 600),
-        windowMs: numberEnv(productEnv('RATE_LIMIT_WINDOW_MS'), 60_000),
+        max: Number(productEnv('RATE_LIMIT_MAX') || 600),
+        windowMs: Number(productEnv('RATE_LIMIT_WINDOW_MS') || 60_000),
       },
       slackUserMap: parseJsonEnv<Record<string, SlackUserMapping>>(
         productEnv('SLACK_USER_MAP_JSON'),
@@ -346,6 +346,15 @@ export function assertSafeStartupConfig(
   config: AppConfig,
   options: StartupConfigValidationOptions = {},
 ): void {
+  if (config.auth) {
+    const { max, windowMs } = config.auth.rateLimit;
+    if (!Number.isSafeInteger(max) || max < 1) {
+      throw new Error('ACTIONPROXY_RATE_LIMIT_MAX must be a positive safe integer.');
+    }
+    if (!Number.isSafeInteger(windowMs) || windowMs < 1) {
+      throw new Error('ACTIONPROXY_RATE_LIMIT_WINDOW_MS must be a positive safe integer.');
+    }
+  }
   const strict = config.auth?.pqc?.profile === 'pqc_required';
   const localLoopbackDemo = config.deployment?.mode === 'local' &&
     (config.auth?.mode ?? 'none') === 'none' && ['127.0.0.1', '::1', 'localhost'].includes(config.host);

@@ -148,7 +148,10 @@ export async function registerApprovalRoutes(
     }
   });
 
-  app.post('/v1/approvals/:id/approve', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/approvals/:id/approve', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:approve');
     const params = z.object({ id: z.string() }).parse(request.params);
     const parsed = approveSchema.safeParse(request.body);
@@ -166,7 +169,10 @@ export async function registerApprovalRoutes(
 
   await options.registerRevisionRoute?.(app, actionProxy, redaction);
 
-  app.post('/v1/approvals/:id/reject', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/approvals/:id/reject', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:reject');
     const params = z.object({ id: z.string() }).parse(request.params);
     const parsed = rejectSchema.safeParse(request.body);
@@ -182,7 +188,10 @@ export async function registerApprovalRoutes(
     }
   });
 
-  app.post('/v1/approvals/:id/cancel', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/approvals/:id/cancel', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:reject');
     const params = z.object({ id: z.string() }).parse(request.params);
     const parsed = cancelSchema.safeParse(request.body);
@@ -198,7 +207,10 @@ export async function registerApprovalRoutes(
     }
   });
 
-  app.post('/v1/approvals/:id/notifications/resend', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/approvals/:id/notifications/resend', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'approval:approve');
     const params = z.object({ id: z.string() }).parse(request.params);
 

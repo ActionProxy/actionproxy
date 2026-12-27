@@ -92,7 +92,7 @@ export async function registerToolCallRoutes(
     quickstart?: { originToken: string; sessionId: string };
   } = {},
 ): Promise<void> {
-  app.get('/v1/tool-calls', async (request, reply) => {
+  app.get('/v1/tool-calls', { config: { rateLimit: app.gatewayRateLimit } }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
     const parsed = listToolCallsQuerySchema.safeParse(request.query);
     if (!parsed.success) return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
@@ -302,7 +302,10 @@ export async function registerToolCallRoutes(
     }
   });
 
-  app.post('/v1/tool-calls/:id/remediation', { preParsing: rejectAmbiguousJson }, async (request, reply) => {
+  app.post('/v1/tool-calls/:id/remediation', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:submit');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const parsed = submitRemediationSchema.safeParse(request.body ?? {});

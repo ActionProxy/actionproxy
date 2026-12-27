@@ -35,7 +35,7 @@ export async function registerAuthorizedActionRoutes(
   store: Store,
   options: AuthorizedActionRouteOptions = {},
 ): Promise<void> {
-  app.get('/v1/authorized-actions', async (request, reply) => {
+  app.get('/v1/authorized-actions', { config: { rateLimit: app.gatewayRateLimit } }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
     const parsed = authorizedActionsQuerySchema.safeParse(request.query);
     if (!parsed.success) return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });

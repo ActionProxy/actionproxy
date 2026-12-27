@@ -48,7 +48,7 @@ export async function registerDashboardRoutes(
   app: FastifyInstance,
   options: DashboardOverviewOptions,
 ): Promise<void> {
-  app.get('/v1/dashboard/overview', async (request, reply) => {
+  app.get('/v1/dashboard/overview', { config: { rateLimit: app.gatewayRateLimit } }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
     requireScope(auth, 'approval:read');
     requireScope(auth, 'audit:read');
