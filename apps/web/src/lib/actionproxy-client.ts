@@ -379,8 +379,13 @@ function safeLoopbackHttpUrl(value: unknown): value is string {
   }
 }
 
-export async function downloadAudit(format: "json" | "siem"): Promise<void> {
-  const response = await request(`/v1/audit/export?format=${format}`);
+export async function downloadAudit(
+  format: "json" | "siem",
+  toolCallId?: string,
+): Promise<void> {
+  const query = new URLSearchParams({ format });
+  if (toolCallId) query.set("toolCallId", toolCallId);
+  const response = await request(`/v1/audit/export?${query}`);
   const url = URL.createObjectURL(await response.blob());
   try {
     const link = document.createElement("a");

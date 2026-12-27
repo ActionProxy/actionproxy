@@ -1,6 +1,6 @@
 # API spec
 
-This document describes the ActionProxy Community v0.1 HTTP surface. The API is
+This document describes the ActionProxy Community v0.2 HTTP surface. The API is
 a developer preview and may receive additive changes before a stable release.
 
 ## Machine-readable contract
@@ -8,7 +8,7 @@ a developer preview and may receive additive changes before a stable release.
 The versioned machine-readable contract is
 [`openapi/actionproxy.openapi.json`](../openapi/actionproxy.openapi.json). It is
 OpenAPI 3.1, uses the JSON Schema draft 2020-12 dialect, and identifies the API
-as `0.1.1`. Its Community operation inventory is checked against the actual
+as `0.2.0`. Its Community operation inventory is checked against the actual
 Fastify route modules; static web routes and routes outside the Community
 boundary are excluded deliberately. Routes that exist only in an explicitly
 enabled mode carry an availability note instead of being presented as
@@ -35,7 +35,11 @@ security invariant that OpenAPI or JSON Schema cannot express.
 - Default base URL: `http://127.0.0.1:8787`.
 - JSON request bodies use `Content-Type: application/json`.
 - Unknown top-level submission fields fail strict validation with `400`.
-- Duplicate JSON object keys are rejected before policy evaluation.
+- Submission, approval decision, grant, policy write and simulation routes
+  check UTF-8 JSON before parsing. Duplicate keys, NULs, unpaired surrogates,
+  excessive nesting (over 64 levels), non-finite numbers, nonzero values
+  that underflow to zero and unsafe integers are rejected. Use strings for
+  large identifiers. Other fractional values use JavaScript number precision.
 - IDs are opaque strings and must not be parsed for authority.
 - Timestamps are ISO 8601 UTC strings.
 - Tool input and result values are JSON objects.
@@ -54,7 +58,9 @@ Common errors use an `error` code and may include `message` or validation
 
 Expected statuses include `400` invalid request, `401` unauthenticated, `403`
 forbidden, `404` unknown record/route, `409` lifecycle or idempotency conflict,
-and `500` internal failure.
+`413` oversized payload, and `500` internal failure. Unexpected internal errors
+return `internal_error` with a `requestId` for correlation. [Check the action](TROUBLESHOOTING.md#a-request-timed-out-or-the-runner-stopped)
+before repeating any downstream operation.
 
 ## Authentication
 
@@ -232,7 +238,12 @@ applicable, and a `reviewHash` for decision binding.
 
 ### `POST /v1/approvals/:id/approve`
 
-Approves the original payload:
+Unknown fields in the approval body or input choice return HTTP 400. An
+edit is rechecked against the policy using its final arguments. A failed
+policy recheck returns a conflict before execution. The original input
+remains part of the approval.
+
+To approve the original payload, send the hash from the review.
 
 ```json
 {
@@ -299,15 +310,20 @@ produce only one winner and cannot execute twice.
 
 ### `GET /v1/authorized-actions`
 
-Lists exact external actions that have an available execution grant for the
-workspace runner queue.
+The default `status=waiting` lists available external grants. Use
+`status=all` for history or filter by `completed`, `consumed`, `expired`,
+`failed` or `stale`. A stale grant was issued under a different policy.
+Availability can change after the response. The consume operation makes
+the final decision.
 
 ### `POST /v1/execution-grants/:id/consume`
 
 Atomically consumes a signed single-use grant before downstream dispatch. The
 request repeats the exact binding information required by the SDK runner. A
 replay, expiry, mismatched action/input/envelope/receipt/policy, or stale
-authorization fails before an execution attempt is opened.
+authorization prevents dispatch. Authorization already reserved the attempt.
+Consumption moves it to `dispatched` in the same transaction as spending the
+grant. An approval deadline can shorten the configured grant lifetime.
 
 ### `POST /v1/execution-grants/:id/outcome`
 
@@ -329,6 +345,8 @@ instance.
 
 Lists visible, redacted events. Supported query parameters are `toolCallId`,
 `from`, `to`, `limit` (1–5000, default 100) and `format` (`json` or `siem`).
+Date boundaries are inclusive. Use ISO 8601 timestamps with a UTC designator
+or offset. A date alone means midnight UTC at the start of that date.
 Unsupported parameters such as `type` and `cursor` return HTTP 400 on all three audit routes.
 
 ### `GET /v1/audit/export`
@@ -379,6 +397,10 @@ unchanged. Reload the full policy and review the edit again. The wildcard
 `*` accepts any existing revision. Omitting the header preserves unconditional
 replacement. Revision checking applies within the active policy manager and
 does not coordinate separate processes editing the YAML file.
+
+A failed replacement returns HTTP 500 with `policy_write_failed` and leaves
+the previous file in place. With `policy_applied_incompletely`, the new policy
+is already active. Reload it and check audit storage and detector coverage.
 
 ### Policy detector
 

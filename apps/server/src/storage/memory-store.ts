@@ -202,8 +202,10 @@ export class MemoryStore implements Store {
     return [...this.approvals.values()].find((approval) => approval.toolCallId === toolCallId);
   }
 
-  async listPendingApprovals(): Promise<ApprovalRecord[]> {
-    return [...this.approvals.values()].filter((approval) => approval.status === 'pending');
+  async listPendingApprovals(expiresThrough?: string): Promise<ApprovalRecord[]> {
+    return [...this.approvals.values()].filter((approval) =>
+      approval.status === 'pending' && (!expiresThrough || (approval.authorization && approval.authorization.expiresAt <= expiresThrough)),
+    );
   }
 
   async recordApprovalDecisionAtomically(input: AtomicApprovalDecisionInput): Promise<AtomicApprovalDecisionResult> {
@@ -229,7 +231,7 @@ export class MemoryStore implements Store {
     if (authorizationFailure) return { approval: current, outcome: authorizationFailure };
     if (approvalAuthorizationExpired(current.authorization!)) {
       const expired = expireApproval(current, current.authorization!.expiresAt);
-      this.approvals.set(expired.id, expired);
+      this.closePendingApproval(expired);
       return { approval: expired, outcome: 'expired' };
     }
     if (!decisionMatchesAuthorization(input, current.authorization!)) {
@@ -287,7 +289,7 @@ export class MemoryStore implements Store {
       if (authorizationFailure) return { approval: current, outcome: authorizationFailure };
       if (approvalAuthorizationExpired(current.authorization)) {
         const expired = expireApproval(current, current.authorization.expiresAt);
-        this.approvals.set(expired.id, expired);
+        this.closePendingApproval(expired);
         return { approval: expired, outcome: 'expired' };
       }
     }
@@ -301,7 +303,7 @@ export class MemoryStore implements Store {
       status: 'rejected',
       updatedAt: input.updatedAt,
     };
-    this.approvals.set(approval.id, approval);
+    this.closePendingApproval(approval);
     return { approval, outcome: 'rejected' };
   }
 
@@ -322,7 +324,7 @@ export class MemoryStore implements Store {
       if (authorizationFailure) return { approval: current, outcome: authorizationFailure };
       if (approvalAuthorizationExpired(current.authorization)) {
         const expired = expireApproval(current, current.authorization.expiresAt);
-        this.approvals.set(expired.id, expired);
+        this.closePendingApproval(expired);
         return { approval: expired, outcome: 'expired' };
       }
     }
@@ -337,7 +339,7 @@ export class MemoryStore implements Store {
       status: 'cancelled',
       updatedAt: input.updatedAt,
     };
-    this.approvals.set(approval.id, approval);
+    this.closePendingApproval(approval);
     return { approval, outcome: 'cancelled' };
   }
 
@@ -352,8 +354,16 @@ export class MemoryStore implements Store {
       return { approval: current, outcome: 'authorization_mismatch' };
     }
     const approval = expireApproval(current, input.expiredAt);
-    this.approvals.set(approval.id, approval);
+    this.closePendingApproval(approval);
     return { approval, outcome: 'expired' };
+  }
+
+  private closePendingApproval(approval: ApprovalRecord): void {
+    this.approvals.set(approval.id, approval);
+    const call = this.toolCalls.get(approval.toolCallId);
+    if (call?.status === 'pending_approval' && (call.workspaceId ?? 'default') === (approval.workspaceId ?? 'default')) {
+      this.toolCalls.set(call.id, { ...call, status: 'rejected', updatedAt: approval.updatedAt });
+    }
   }
 
   private approvalAuthorizationFailure(
@@ -622,6 +632,8 @@ export class MemoryStore implements Store {
     if (!contentExposureRevisionMatches(this.contentExposureScopes, input.workspaceId, input.contentExposureRevision)) {
       return { attempt, grant, outcome: 'content_influence_mismatch' };
     }
+    const deadline = Math.min(Date.parse(grant.expiresAt), Date.parse(input.authorizationExpiresAt ?? grant.expiresAt));
+    if (!(deadline > Date.now())) return { attempt, grant, outcome: 'grant_expired' };
     const consumedGrant = { ...grant, consumedAt: input.dispatchedAt };
     const dispatchedAttempt: ExecutionAttemptRecordV1 = {
       ...attempt,

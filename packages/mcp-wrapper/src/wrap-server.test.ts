@@ -49,19 +49,19 @@ function submitted(status: ActionProxySubmitResponse['status'], id = `toolcall_$
       id,
       input,
       policyVersionHash: 'policy_hash_1',
-      result: status === 'executed' ? grantResult(id) : undefined,
+      result: status === 'authorized' ? grantResult(id) : undefined,
       status,
     },
   };
 }
 
-function executedToolCall(id: string, input: Record<string, unknown>) {
+function authorizedToolCall(id: string, input: Record<string, unknown>) {
   return {
     id,
     input,
     policyVersionHash: 'policy_hash_1',
     result: grantResult(id),
-    status: 'executed' as const,
+    status: 'authorized' as const,
   };
 }
 
@@ -146,8 +146,161 @@ describe('MCP conformance fixture', () => {
 });
 
 describe('ActionProxyMcpWrapper', () => {
+  it('does not consume a grant when the submitted and embedded statuses disagree', async () => {
+    const gateway = fakeGateway({ ...submitted('authorized'), status: 'blocked' });
+    const downstream = fakeDownstream();
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+    await wrapper.initialize();
+    expect((await wrapper.callTool('docs.search', {})).isError).toBe(true);
+    expect(gateway.consumeExecutionGrant).not.toHaveBeenCalled();
+    expect(downstream.callTool).not.toHaveBeenCalled();
+  });
+
+  it('keeps approved edits independent of client mutations while consuming the grant', async () => {
+    const gateway = fakeGateway(submitted('authorized'));
+    const downstream = fakeDownstream();
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+    await wrapper.initialize();
+    const nested = { query: 'reviewed' };
+    vi.mocked(gateway.submitToolCall).mockResolvedValue({
+      ...submitted('authorized'), toolCall: authorizedToolCall('toolcall_authorized', { nested }),
+    });
+    vi.mocked(gateway.consumeExecutionGrant).mockImplementationOnce(async (_, request) => {
+      nested.query = 'cache update';
+      request.input.nested = { query: 'client update' };
+      return confirmation();
+    });
+    vi.mocked(gateway.reportExecutionGrantOutcome).mockResolvedValueOnce(confirmation('succeeded'));
+    const result = await wrapper.callTool('docs.search', { nested: { query: 'draft' } });
+    expect(result.isError).toBeUndefined();
+    expect(downstream.callTool).toHaveBeenCalledWith('docs.search', { nested: { query: 'reviewed' } });
+  });
+
+  it.each([
+    { inputHash: 'different' }, { policyVersionHash: 'different' },
+    { consumedAt: '2026-06-18T10:01:00.000Z' }, { expiresAt: '2026-06-18T10:06:00.000Z' },
+    { receiptId: 'different' }, { receiptHash: 'different' },
+  ])('withholds a result when outcome evidence differs from consumption (%j)', async (change) => {
+    const gateway = fakeGateway(submitted('authorized'));
+    const downstream = fakeDownstream();
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+    await wrapper.initialize();
+    const grant = { ...confirmation().grant, receiptId: 'receipt', receiptHash: 'receipt_hash' };
+    vi.mocked(gateway.consumeExecutionGrant).mockResolvedValueOnce({ ok: true, grant });
+    vi.mocked(gateway.reportExecutionGrantOutcome).mockResolvedValueOnce({
+      ...confirmation('succeeded'), grant: { ...grant, ...change },
+    });
+    const result = await wrapper.callTool('docs.search', { query: 'refund' });
+    expect(downstream.callTool).toHaveBeenCalledTimes(1);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('refund');
+  });
+
+  it.each([Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, '\0', '\ud800', undefined])(
+    'stops invalid programmatic arguments before submission (%s)', async (query) => {
+      const gateway = fakeGateway(submitted('authorized'));
+      const wrapper = new ActionProxyMcpWrapper(config(), { demo: fakeDownstream() }, gateway);
+      await wrapper.initialize();
+      await expect(wrapper.callTool('docs.search', { query })).rejects.toThrow();
+      expect(gateway.submitToolCall).not.toHaveBeenCalled();
+    },
+  );
+
+  it('returns an executed replay without consuming the historical grant or redispatching', async () => {
+    const downstream = fakeDownstream();
+    const replay = submitted('executed');
+    replay.toolCall.result = grantResult(replay.id);
+    const gateway = fakeGateway(replay);
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+    await wrapper.initialize();
+
+    const result = await wrapper.callTool('docs.search', { query: 'refund' });
+    expect(gateway.consumeExecutionGrant).not.toHaveBeenCalled();
+    expect(downstream.callTool).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/already executed/) }] });
+  });
+
+  it.each(['consume', 'outcome', 'withheld'] as const)(
+    'withholds downstream content when the gateway returns an unconfirmed %s response',
+    async (stage) => {
+      const downstream = fakeDownstream();
+      const approval = submitted('authorized');
+      approval.toolCall.result = grantResult(approval.id);
+      const grant = {
+        expiresAt: '2026-06-18T10:05:00.000Z',
+        consumedAt: '2026-06-18T10:00:00.000Z',
+        id: 'grant_toolcall_authorized',
+        inputHash: 'hash',
+        policyVersionHash: 'policy_hash_1',
+        toolCallId: approval.id,
+        toolName: 'docs.search',
+      };
+      const responses = [
+        approval,
+        { ok: true, grant: stage === 'consume' ? { ...grant, toolCallId: 'wrong' } : grant },
+        {
+          ok: stage !== 'outcome',
+          grant,
+          toolCall: { id: approval.id, toolName: grant.toolName, status: 'executed', resultWithheld: stage === 'withheld' },
+        },
+      ];
+      const fetch = vi.fn(async () => Response.json(responses.shift()));
+      const gateway = new HttpActionProxyGateway(config().actionproxy.baseUrl, fetch);
+      const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
+      await wrapper.initialize();
+      const result = await wrapper.callTool('docs.search', { query: 'refund' });
+      expect(downstream.callTool).toHaveBeenCalledTimes(stage === 'consume' ? 0 : 1);
+      expect(fetch).toHaveBeenCalledTimes(stage === 'consume' ? 2 : 3);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('refund');
+    },
+  );
+
+  it.each(['slow response', 'slow body', 'pending'] as const)(
+    'stops polling at the approval deadline during a %s and never consumes late authority',
+    async (mode) => {
+      vi.useFakeTimers();
+      try {
+        const downstream = fakeDownstream();
+        const pending = submitted('pending_approval');
+        const late = { ...pending.toolCall, status: 'authorized', result: grantResult(pending.id) };
+        const fetch = vi.fn<typeof globalThis.fetch>()
+          .mockResolvedValueOnce(Response.json(pending))
+          .mockImplementationOnce(async () => {
+            if (mode === 'pending') return Response.json(pending.toolCall);
+            if (mode === 'slow response') await new Promise((resolve) => setTimeout(resolve, 100));
+            return new Response(new ReadableStream({
+              start(controller) {
+                setTimeout(() => {
+                  controller.enqueue(Buffer.from(JSON.stringify(late)));
+                  controller.close();
+                }, 100);
+              },
+            }));
+          })
+          .mockResolvedValue(Response.json(late));
+        const gateway = new HttpActionProxyGateway(config().actionproxy.baseUrl, fetch);
+        const options = config();
+        options.actionproxy.approvalPollIntervalMs = 500;
+        options.actionproxy.approvalTimeoutMs = 25;
+        const wrapper = new ActionProxyMcpWrapper(options, { demo: downstream }, gateway);
+        await wrapper.initialize();
+        const result = wrapper.callTool('docs.search', { query: 'refund' });
+        const failure = expect(result).rejects.toMatchObject({ name: 'ApprovalWaitTimeoutError' });
+        await vi.advanceTimersByTimeAsync(25);
+        expect(fetch.mock.calls[1]?.[1]?.signal?.aborted || mode === 'pending').toBe(true);
+        await failure;
+        await vi.advanceTimersByTimeAsync(500);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(downstream.callTool).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('lists downstream tools with ActionProxy wrapping metadata', async () => {
-    const wrapper = new ActionProxyMcpWrapper(config(), { demo: fakeDownstream() }, fakeGateway(submitted('executed')));
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: fakeDownstream() }, fakeGateway(submitted('authorized')));
     await wrapper.initialize();
 
     expect(wrapper.listTools()).toMatchObject([
@@ -158,17 +311,17 @@ describe('ActionProxyMcpWrapper', () => {
 
   it('forwards allowed tool calls after ActionProxy authorization', async () => {
     const downstream = fakeDownstream();
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
 
     const result = await wrapper.callTool('docs.search', { query: 'refund' });
 
     expect(result.isError).toBeUndefined();
-    expect(gateway.consumeExecutionGrant).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.consumeExecutionGrant).toHaveBeenCalledWith('grant_toolcall_authorized', {
       input: { query: 'refund' },
       policyVersionHash: 'policy_hash_1',
-      toolCallId: 'toolcall_executed',
+      toolCallId: 'toolcall_authorized',
       toolName: 'docs.search',
     });
     expect(downstream.callTool).toHaveBeenCalledWith('docs.search', { query: 'refund' });
@@ -185,7 +338,7 @@ describe('ActionProxyMcpWrapper', () => {
       }),
       expect.objectContaining({ idempotencyKey: expect.stringMatching(/^mcp-stdio-v1_[a-f0-9]{64}$/u) }),
     );
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       result,
       resultDelivery: resultDeliveryForMcpResult(result),
       status: 'succeeded',
@@ -204,7 +357,7 @@ describe('ActionProxyMcpWrapper', () => {
         name: 'docs.search',
       }]),
     };
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
 
@@ -229,7 +382,7 @@ describe('ActionProxyMcpWrapper', () => {
     const downstream = fakeDownstream();
     const gateway = fakeGateway(
       submitted('pending_approval'),
-      executedToolCall('toolcall_pending_approval', { to: 'customer@example.com' }),
+      authorizedToolCall('toolcall_pending_approval', { to: 'customer@example.com' }),
     );
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
@@ -246,7 +399,7 @@ describe('ActionProxyMcpWrapper', () => {
 
   it('executes the demo email zero times before approval and exactly once afterward', async () => {
     const downstream = fakeDownstream();
-    let releaseApproval: ((value: ReturnType<typeof executedToolCall>) => void) | undefined;
+    let releaseApproval: ((value: ReturnType<typeof authorizedToolCall>) => void) | undefined;
     const gateway = fakeGateway(submitted('pending_approval'));
     vi.mocked(gateway.waitForToolCall).mockImplementationOnce(() =>
       new Promise((resolve) => { releaseApproval = resolve; }));
@@ -257,7 +410,7 @@ describe('ActionProxyMcpWrapper', () => {
     await vi.waitFor(() => expect(gateway.waitForToolCall).toHaveBeenCalledTimes(1));
     expect(downstream.callTool).toHaveBeenCalledTimes(0);
 
-    releaseApproval?.(executedToolCall('toolcall_pending_approval', { to: 'customer@example.com' }));
+    releaseApproval?.(authorizedToolCall('toolcall_pending_approval', { to: 'customer@example.com' }));
     await expect(result).resolves.toMatchObject({ content: expect.any(Array) });
     expect(downstream.callTool).toHaveBeenCalledTimes(1);
     expect(downstream.callTool).toHaveBeenCalledWith('gmail.send_email', { to: 'customer@example.com' });
@@ -330,7 +483,7 @@ describe('ActionProxyMcpWrapper', () => {
     const downstream = fakeDownstream();
     const gateway = fakeGateway(
       submitted('pending_approval'),
-      executedToolCall('toolcall_pending_approval', {
+      authorizedToolCall('toolcall_pending_approval', {
         body: 'Edited',
         subject: 'Approved update',
         to: 'customer@example.com',
@@ -361,14 +514,14 @@ describe('ActionProxyMcpWrapper', () => {
       content: [{ text: 'Downstream rejected the call', type: 'text' }],
       isError: true,
     });
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
 
     const result = await wrapper.callTool('docs.search', { query: 'refund' });
 
     expect(result.isError).toBe(true);
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       error: 'Downstream rejected the call',
       result,
       resultDelivery: resultDeliveryForMcpResult(result),
@@ -382,10 +535,10 @@ describe('ActionProxyMcpWrapper', () => {
       content: [{ text: 'Provider denied this request', type: 'text' }],
       isError: true,
     });
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     let finishReport: (() => void) | undefined;
     vi.mocked(gateway.reportExecutionGrantOutcome).mockImplementationOnce(() =>
-      new Promise((resolve) => { finishReport = () => resolve({ ok: true }); }));
+      new Promise((resolve) => { finishReport = () => resolve(confirmation('failed')); }));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
 
@@ -406,7 +559,7 @@ describe('ActionProxyMcpWrapper', () => {
     vi.mocked(downstream.callTool).mockResolvedValueOnce({
       content: [{ text: 'unreleased child result', type: 'text' }],
     });
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     vi.mocked(gateway.reportExecutionGrantOutcome).mockRejectedValueOnce(
       new Error('attacker-controlled HTTP response diagnostic'),
     );
@@ -445,7 +598,7 @@ describe('ActionProxyMcpWrapper', () => {
   it('reports an unknown outcome without retrying when downstream transport throws after grant consumption', async () => {
     const downstream = fakeDownstream();
     vi.mocked(downstream.callTool).mockRejectedValueOnce(new Error('MCP connection closed before response'));
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
 
@@ -454,7 +607,7 @@ describe('ActionProxyMcpWrapper', () => {
     expect(result.isError).toBe(true);
     expect(downstream.callTool).toHaveBeenCalledTimes(1);
     expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledTimes(1);
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       error: 'Downstream MCP transport failed after dispatch.',
       status: 'unknown_outcome',
     });
@@ -468,8 +621,8 @@ describe('ActionProxyMcpWrapper', () => {
       config(),
       { demo: downstream },
       fakeGateway({
-        ...submitted('executed'),
-        toolCall: { id: 'toolcall_no_grant', input: { query: 'refund' }, status: 'executed' },
+        ...submitted('authorized', 'toolcall_no_grant'),
+        toolCall: { id: 'toolcall_no_grant', input: { query: 'refund' }, status: 'authorized' },
       }),
     );
     await wrapper.initialize();
@@ -482,7 +635,7 @@ describe('ActionProxyMcpWrapper', () => {
 
   it('does not forward if grant consumption fails', async () => {
     const downstream = fakeDownstream();
-    const gateway = fakeGateway(submitted('executed'), undefined, new Error('grant replayed'));
+    const gateway = fakeGateway(submitted('authorized'), undefined, new Error('grant replayed'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
 
@@ -538,7 +691,7 @@ describe('ActionProxyMcpWrapper', () => {
     const schemaWrapper = new ActionProxyMcpWrapper(
       config(),
       { demo: schemaDownstream },
-      fakeGateway(submitted('executed')),
+      fakeGateway(submitted('authorized')),
     );
     await expect(schemaWrapper.initialize()).rejects.toThrow('MCP schema for docs.search exceeds');
 
@@ -546,14 +699,14 @@ describe('ActionProxyMcpWrapper', () => {
     vi.mocked(resultDownstream.callTool).mockResolvedValueOnce({
       content: [{ text: 'x'.repeat(1_100_000), type: 'text' }],
     });
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const resultWrapper = new ActionProxyMcpWrapper(config(), { demo: resultDownstream }, gateway);
     await resultWrapper.initialize();
     const result = await resultWrapper.callTool('docs.search', {});
 
     expect(result.isError).toBe(true);
     expect(resultDownstream.callTool).toHaveBeenCalledTimes(1);
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       error: 'Downstream MCP transport failed after dispatch.',
       status: 'unknown_outcome',
     });
@@ -570,7 +723,7 @@ describe('ActionProxyMcpWrapper', () => {
         ...fakeDownstream(),
         listTools: vi.fn(async () => [{ name: 'docs.search' }]),
       },
-    }, fakeGateway(submitted('executed')));
+    }, fakeGateway(submitted('authorized')));
     await expect(duplicateWrapper.initialize()).rejects.toThrow('Duplicate MCP tool name');
 
     const excessiveWrapper = new ActionProxyMcpWrapper(config(), {
@@ -578,7 +731,7 @@ describe('ActionProxyMcpWrapper', () => {
         ...fakeDownstream(),
         listTools: vi.fn(async () => Array.from({ length: 1001 }, (_, index) => ({ name: `tool.${index}` }))),
       },
-    }, fakeGateway(submitted('executed')));
+    }, fakeGateway(submitted('authorized')));
     await expect(excessiveWrapper.initialize()).rejects.toThrow('more than 1000 tools');
   });
 });
@@ -594,14 +747,14 @@ describe('HttpActionProxyGateway', () => {
     const fetchASpy = vi.fn(async (
       _url: Parameters<typeof fetch>[0],
       _init?: Parameters<typeof fetch>[1],
-    ) => new Response(JSON.stringify(submitted('executed')), {
+    ) => new Response(JSON.stringify(submitted('authorized')), {
       headers: { 'content-type': 'application/json' },
       status: 200,
     }));
     const fetchBSpy = vi.fn(async (
       _url: Parameters<typeof fetch>[0],
       _init?: Parameters<typeof fetch>[1],
-    ) => new Response(JSON.stringify(submitted('executed')), {
+    ) => new Response(JSON.stringify(submitted('authorized')), {
       headers: { 'content-type': 'application/json' },
       status: 200,
     }));
@@ -638,11 +791,11 @@ describe('HttpActionProxyGateway', () => {
 
   it('uses header-only authentication, Quickstart provenance, and idempotency on MCP adapter routes', async () => {
     const responses = [
-      submitted('executed'),
-      submitted('executed').toolCall,
+      submitted('authorized'),
+      submitted('authorized').toolCall,
       { ok: true },
       { ok: true },
-      submitted('executed'),
+      submitted('authorized'),
     ];
     const fetchSpy = vi.fn(async (_url: Parameters<typeof fetch>[0], _init?: Parameters<typeof fetch>[1]) => new Response(JSON.stringify(responses.shift()), {
       headers: { 'content-type': 'application/json' },
@@ -663,10 +816,10 @@ describe('HttpActionProxyGateway', () => {
     };
 
     await gateway.submitToolCall(input, { idempotencyKey: 'mcp-session-request-1' });
-    await gateway.waitForToolCall('toolcall_executed', { intervalMs: 0, timeoutMs: 50 });
+    await gateway.waitForToolCall('toolcall_authorized', { intervalMs: 0, timeoutMs: 50 });
     await gateway.consumeExecutionGrant('grant_1', {
       input: input.input,
-      toolCallId: 'toolcall_executed',
+      toolCallId: 'toolcall_authorized',
       toolName: input.toolName,
     });
     await gateway.reportExecutionGrantOutcome('grant_1', { result: { ok: true }, status: 'succeeded' });
@@ -674,7 +827,7 @@ describe('HttpActionProxyGateway', () => {
 
     expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
       'https://actionproxy.example/v1/mcp/tool-calls',
-      'https://actionproxy.example/v1/mcp/tool-calls/toolcall_executed',
+      'https://actionproxy.example/v1/mcp/tool-calls/toolcall_authorized',
       'https://actionproxy.example/v1/execution-grants/grant_1/consume',
       'https://actionproxy.example/v1/execution-grants/grant_1/outcome',
       'https://actionproxy.example/v1/mcp/tool-calls',
@@ -701,7 +854,7 @@ describe('HttpActionProxyGateway', () => {
   });
 
   it('removes only a long trailing-slash suffix from the request base', async () => {
-    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(submitted('executed')), {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(submitted('authorized')), {
       headers: { 'content-type': 'application/json' },
       status: 200,
     }));
@@ -728,7 +881,7 @@ describe('HttpActionProxyGateway', () => {
   it(
     'handles a long trailing-slash near miss without pathological backtracking',
     async () => {
-      const fetchSpy = vi.fn(async () => new Response(JSON.stringify(submitted('executed')), {
+      const fetchSpy = vi.fn(async () => new Response(JSON.stringify(submitted('authorized')), {
         headers: { 'content-type': 'application/json' },
         status: 200,
       }));
@@ -786,7 +939,7 @@ describe('HttpActionProxyGateway', () => {
   });
 
   it('resolves gateway credentials only from named process environment variables', async () => {
-    const responses = [submitted('executed'), { ok: true }, { ok: true }];
+    const responses = [submitted('authorized'), confirmation(), confirmation('succeeded')];
     const fetchSpy = vi.fn(async (_url: Parameters<typeof fetch>[0], _init?: Parameters<typeof fetch>[1]) =>
       new Response(JSON.stringify(responses.shift()), { status: 200 }));
     const demoServerPath = path.resolve(process.cwd(), '../../examples/mcp-demo/server.mjs');
@@ -844,7 +997,7 @@ describe('host stdio', () => {
     });
     const downstream = fakeDownstream();
     const gateway = fakeGateway(submitted('pending_approval'), {
-      ...executedToolCall('toolcall_pending_approval', { query: 'reviewed' }),
+      ...authorizedToolCall('toolcall_pending_approval', { query: 'reviewed' }),
       status: 'authorized',
     });
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
@@ -914,7 +1067,7 @@ describe('host stdio', () => {
 describe('McpJsonRpcServer', () => {
   it('handles tools/list and tools/call requests', async () => {
     const downstream = fakeDownstream();
-    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, fakeGateway(submitted('executed')));
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, fakeGateway(submitted('authorized')));
     await wrapper.initialize();
     const server = new McpJsonRpcServer(wrapper);
 
@@ -936,7 +1089,7 @@ describe('McpJsonRpcServer', () => {
   });
 
   it('derives stable typed idempotency keys from its server-created session', async () => {
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: fakeDownstream() }, gateway);
     await wrapper.initialize();
     const server = new McpJsonRpcServer(wrapper, 'test-session-nonce');
@@ -958,7 +1111,7 @@ describe('McpJsonRpcServer', () => {
   });
 
   it('ignores a side-effecting tools/call notification without an id', async () => {
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const downstream = fakeDownstream();
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
@@ -973,6 +1126,18 @@ describe('McpJsonRpcServer', () => {
     expect(downstream.callTool).not.toHaveBeenCalled();
   });
 
+  it.each([[null], [1], ['invalid'], [['arg']]])('rejects malformed arguments %j instead of dispatching defaults', async (args) => {
+    const gateway = fakeGateway(submitted('authorized'));
+    const wrapper = new ActionProxyMcpWrapper(config(), { demo: fakeDownstream() }, gateway);
+    await wrapper.initialize();
+    const server = new McpJsonRpcServer(wrapper);
+    const result = await server.handle({
+      id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name: 'docs.search', arguments: args },
+    });
+    expect(gateway.submitToolCall).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ id: 1, error: { code: -32602 } });
+  });
+
   it('cancels an in-flight call without retrying after grant consumption', async () => {
     const downstream = fakeDownstream();
     vi.mocked(downstream.callTool).mockImplementationOnce((_name, _args, options) =>
@@ -981,7 +1146,7 @@ describe('McpJsonRpcServer', () => {
           once: true,
         });
       }));
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
     const server = new McpJsonRpcServer(wrapper, 'test-session-nonce');
@@ -1008,7 +1173,7 @@ describe('McpJsonRpcServer', () => {
 
     await expect(responsePromise).resolves.toMatchObject({ result: { isError: true } });
     expect(downstream.callTool).toHaveBeenCalledTimes(1);
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       error: 'Downstream MCP transport failed after dispatch.',
       status: 'unknown_outcome',
     });
@@ -1016,10 +1181,10 @@ describe('McpJsonRpcServer', () => {
 
   it('does not invoke downstream when cancellation wins immediately after grant consumption', async () => {
     const downstream = fakeDownstream();
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     vi.mocked(gateway.consumeExecutionGrant).mockImplementationOnce((_grantId, _input, options) =>
       new Promise((resolve) => {
-        options?.signal?.addEventListener('abort', () => resolve({ ok: true }), { once: true });
+        options?.signal?.addEventListener('abort', () => resolve(confirmation()), { once: true });
       }));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: downstream }, gateway);
     await wrapper.initialize();
@@ -1040,10 +1205,42 @@ describe('McpJsonRpcServer', () => {
 
     await expect(responsePromise).resolves.toMatchObject({ result: { isError: true } });
     expect(downstream.callTool).not.toHaveBeenCalled();
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       error: 'MCP request was cancelled before downstream dispatch.',
       status: 'cancelled',
     });
+  });
+});
+
+describe.each(['newline', 'content-length'])('%s JSON-RPC validation', (framing) => {
+  function decode(body: Buffer) {
+    if (framing === 'newline') return new NewlineJsonRpcFramer().push(Buffer.concat([body, Buffer.from('\n')]));
+    const header = Buffer.from('Content-Length: ' + body.length + '\r\n\r\n');
+    return new JsonRpcFramer().push(Buffer.concat([header, body]));
+  }
+
+  it.each([
+    '"a":1,"a":2',
+    '"items":[{"name":"first","n\\u0061me":"last"}]',
+    '"n":1e400', '"n":1e-999', '"n":9007199254740992',
+    '"text":"\\u0000"', '"\\udfff":"key"', '"text":"\\ud800"',
+    '"nested":' + '['.repeat(64) + '0' + ']'.repeat(64),
+  ])('rejects ambiguous or unsupported arguments %s', (fields) => {
+    const start = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"docs.search","arguments":{';
+    expect(() => decode(Buffer.from(start + fields + '}}}'))).toThrow();
+  });
+
+  it('rejects malformed UTF-8 instead of inserting replacement characters', () => {
+    const bytes = Buffer.concat([Buffer.from('{"id":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+    expect(() => decode(bytes)).toThrow();
+  });
+
+  it('preserves quotes, escaped backslashes, colons, repeated sibling keys and Unicode', () => {
+    const message = {
+      jsonrpc: '2.0', id: '🌍:1', method: 'tools/call',
+      params: { arguments: [{ 'a:b': '\\"quoted":' }, { 'a:b': 'end\\' }, 0, 1.25] },
+    };
+    expect(decode(Buffer.from(JSON.stringify(message)))).toEqual([message]);
   });
 });
 
@@ -1291,7 +1488,7 @@ if (message.method === 'tools/call') {
       requestTimeoutMs: 200,
       stdioFraming: 'newline',
     });
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: client }, gateway);
 
     try {
@@ -1299,7 +1496,7 @@ if (message.method === 'tools/call') {
       const result = await wrapper.callTool('docs.search', { query: 'refund' });
       expect(result.isError).toBe(true);
       expect(gateway.consumeExecutionGrant).toHaveBeenCalledTimes(1);
-      expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+      expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
         error: 'Downstream MCP transport timed out after dispatch.',
         status: 'timed_out',
       });
@@ -1321,13 +1518,13 @@ if (message.method === 'tools/call') process.exit(0);
       requestTimeoutMs: 1000,
       stdioFraming: 'newline',
     });
-    const gateway = fakeGateway(submitted('executed'));
+    const gateway = fakeGateway(submitted('authorized'));
     const wrapper = new ActionProxyMcpWrapper(config(), { demo: client }, gateway);
     await wrapper.initialize();
 
     const result = await wrapper.callTool('docs.search', {});
     expect(result.isError).toBe(true);
-    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_executed', {
+    expect(gateway.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_toolcall_authorized', {
       error: 'Downstream MCP transport failed after dispatch.',
       status: 'unknown_outcome',
     });
@@ -1389,14 +1586,33 @@ function fakeGateway(
   waitResponse = submitResponse.toolCall,
   consumeError?: Error,
 ): ActionProxyGateway {
+  let consumed: ReturnType<typeof confirmation>;
   return {
     cancelApproval: vi.fn(async () => ({ ok: true })),
-    consumeExecutionGrant: vi.fn(async () => {
+    consumeExecutionGrant: vi.fn(async (grantId, input) => {
       if (consumeError) throw consumeError;
-      return { ok: true };
+      consumed = confirmation(undefined, grantId, input.toolCallId, input.toolName);
+      return consumed;
     }),
-    reportExecutionGrantOutcome: vi.fn(async () => ({ ok: true })),
+    reportExecutionGrantOutcome: vi.fn(async (grantId, outcome) =>
+      confirmation(outcome.status, grantId, consumed.grant.toolCallId, consumed.grant.toolName)),
     submitToolCall: vi.fn(async () => submitResponse),
     waitForToolCall: vi.fn(async () => waitResponse),
+  };
+}
+
+function confirmation(status?: string, id = 'grant_toolcall_authorized', toolCallId = 'toolcall_authorized', toolName = 'docs.search') {
+  return {
+    ok: true,
+    grant: {
+      id,
+      consumedAt: '2026-06-18T10:00:00.000Z',
+      expiresAt: '2026-06-18T10:05:00.000Z',
+      inputHash: 'hash',
+      policyVersionHash: 'policy_hash_1',
+      toolCallId,
+      toolName,
+    },
+    toolCall: status ? { id: toolCallId, toolName, status: status === 'succeeded' ? 'executed' : 'failed' } : undefined,
   };
 }

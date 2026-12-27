@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -324,7 +325,12 @@ test("community demo gates approval decisions and records audit evidence", async
     page.getByRole("heading", {
       name: "Quickstart complete: audit chain verified",
     }),
-  ).toBeVisible();
+  ).toBeInViewport();
+  await expect(page.getByText("Approved and executed by the mock tool")).toBeVisible();
+  await expect(page.locator('a[href="#/connect"]')).toHaveCount(1);
+  await expect(
+    page.getByRole("link", { name: "Inspect evidence" }),
+  ).toBeInViewport();
 
   const denied = await waitForNewDemoToolCall(
     page,
@@ -341,7 +347,20 @@ test("community demo gates approval decisions and records audit evidence", async
   await page.goto("/app#/audit");
   await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
 
-  await page.getByLabel("Audit search").fill(created.toolCall.id);
+  const search = page.getByLabel("Audit search");
+  await search.fill("gmail.send_email");
+  const jsonExport = page.getByRole("button", { name: "Export JSON" });
+  await expect(jsonExport).toBeDisabled();
+  await search.fill(created.toolCall.id);
+  const download = page.waitForEvent("download");
+  await jsonExport.click();
+  const file = await (await download).path();
+  const exported = JSON.parse(await readFile(file, "utf8"));
+  expect(exported.filters.toolCallId).toBe(created.toolCall.id);
+  expect(exported.events.length).toBeGreaterThan(0);
+  for (const event of exported.events) {
+    expect(event.toolCallId).toBe(created.toolCall.id);
+  }
   const approvedAuditGroup = page
     .locator(".audit-group")
     .filter({ hasText: created.toolCall.id })
@@ -359,12 +378,16 @@ test("community demo gates approval decisions and records audit evidence", async
       .filter({ hasText: "receipt.created" })
       .first(),
   ).toBeVisible();
-  await expect(
-    approvedAuditGroup
-      .locator(".timeline-event summary")
-      .filter({ hasText: "tool_call.executed" })
-      .first(),
-  ).toBeVisible();
+  const executed = approvedAuditGroup
+    .locator(".timeline-event summary")
+    .filter({ hasText: "tool_call.executed" })
+    .first();
+  await expect(executed).toBeVisible();
+  if (page.viewportSize()!.width <= 620) {
+    const label = await executed.locator("code").boundingBox();
+    const stamp = await executed.locator("span").boundingBox();
+    expect(stamp!.y).toBeGreaterThanOrEqual(label!.y + label!.height);
+  }
 
   await page.getByLabel("Audit search").fill(denied.id);
   const deniedAuditGroup = page
@@ -554,6 +577,8 @@ test("switching approvals through the banner keeps the second mock email intact"
           toolName: "gmail.send_email",
           reason: "Check two local mock proposals",
           input: {
+            bcc: [`${recipient}-archive@example.test`],
+            headers: { priority: "normal" },
             to: `${recipient}@example.test`,
             subject: recipient,
             body: `Body for ${recipient}`,
@@ -574,7 +599,24 @@ test("switching approvals through the banner keeps the second mock email intact"
     await expect(
       page.getByRole("button", { name: "Approve exact proposal" }),
     ).toBeEnabled();
+    const preview = page.getByRole("region", {
+      name: "Email waiting for review",
+    });
+    await expect(preview).toContainText(String(initial!.originalInput!.bcc));
+    await expect(preview.getByText("Bcc", { exact: true })).toBeVisible();
+    await expect(preview.getByText("Additional input")).toBeVisible();
+    await expect(preview.locator("pre")).toContainText('"priority": "normal"');
+    expect(
+      await preview.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
     await page.getByText("Technical details and integrity evidence").click();
+    await page.getByLabel("Approved input JSON").fill('{"to":');
+    await expect(
+      page.getByRole("button", { name: "Approve exact proposal" }),
+    ).toBeDisabled();
+    await expect(preview).toHaveCount(0);
+    await page.getByRole("button", { name: "Restore original input" }).click();
+    await expect(preview).toContainText(String(initial!.originalInput!.bcc));
     await page
       .getByLabel("Approved input JSON")
       .fill('{"to":"unsaved@example.test"}');
@@ -583,6 +625,7 @@ test("switching approvals through the banner keeps the second mock email intact"
     ).toBeEnabled();
     await page.getByRole("link", { name: "Review approval" }).click();
     await expect(page).toHaveURL(new RegExp(`#/approvals/${target!.id}$`));
+    await expect(preview).toContainText(String(target!.originalInput!.bcc));
     await expect(
       page.getByText(String(target!.originalInput!.to), { exact: true }),
     ).toBeVisible();

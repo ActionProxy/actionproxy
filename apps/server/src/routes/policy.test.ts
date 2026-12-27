@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app';
 
@@ -13,6 +13,186 @@ afterEach(async () => {
 });
 
 describe('policy routes', () => {
+  it('distinguishes a failed save from an audit failure after the policy took effect', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-save-failure-'));
+    const policyPath = writePolicy(dataDir);
+    app = await buildApp({ dataDir, host: '127.0.0.1', logLevel: 'silent', policyPath, port: 0 });
+    const next = { version: 2, default: { approval: 'deny' }, tools: {} };
+    const save = () => app!.inject({ method: 'PUT', url: '/v1/policy', payload: next });
+    const write = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('private-path'); });
+    try {
+      const failed = await save();
+      expect(failed.statusCode).toBe(500);
+      expect(failed.json().error).toBe('policy_write_failed');
+      expect(failed.body).not.toContain('private-path');
+      expect((await app.inject('/v1/policy')).json().version).toBe(1);
+    } finally {
+      write.mockRestore();
+    }
+    const append = vi.spyOn(fs, 'appendFileSync').mockImplementationOnce(() => { throw new Error('private-path'); });
+    try {
+      const applied = await save();
+      expect(applied.statusCode).toBe(500);
+      expect(applied.json().error).toBe('policy_applied_incompletely');
+      expect(applied.body).not.toContain('private-path');
+      expect((await app.inject('/v1/policy')).json()).toEqual(next);
+    } finally {
+      append.mockRestore();
+    }
+  });
+
+  it('re-evaluates the final arguments on every edit before invoking the registered tool', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-policy-edits-'));
+    const execute = vi.fn(async () => ({ ok: true }));
+    const toolName = 'payments.refund';
+    app = await buildApp({
+      dataDir, host: '127.0.0.1', logLevel: 'silent', policyPath: writePolicy(dataDir), port: 0,
+      localExecution: { mode: 'mock' },
+    }, { registerTools: (tools) => tools.register(toolName, execute) });
+    const conditions = { amount: { gte: 1, lte: 50 }, currency: 'USD', recipientDomain: 'external' };
+    const policy = {
+      version: 1, default: { approval: 'deny' },
+      tools: { [toolName]: { approval: 'required', conditions } },
+    };
+    expect((await app.inject({ method: 'PUT', url: '/v1/policy', payload: policy })).statusCode).toBe(200);
+    const input = { amount: 10, currency: 'USD', to: 'customer@example.com' };
+    const payload = { toolName, agentId: 'agent', input, reason: 'Refund a purchase' };
+    for (const amount of ['10', '0x10', null]) {
+      const simulated = await app.inject({
+        method: 'POST', url: '/v1/policy/simulate', payload: { ...payload, input: { ...input, amount } },
+      });
+      expect.soft(simulated.json().trace).toMatchObject({
+        canonicalPolicyContext: { amount: { present: false } }, decision: 'deny',
+      });
+    }
+    const submitted = await app.inject({ method: 'POST', url: '/v1/tool-calls', payload });
+    expect(submitted.json().status).toBe('pending_approval');
+    const url = `/v1/approvals/${submitted.json().approval.id}/approve`;
+    const approve = (editedInput: object) => app!.inject({
+      method: 'POST', url, payload: { approvedBy: 'manager', editedInput },
+    });
+    for (const edit of [{ amount: 51 }, { currency: 'EUR' }, { to: '' }, { amount: '10' }]) {
+      const response = await approve({ ...input, ...edit });
+      expect(execute).not.toHaveBeenCalled();
+      expect(response.statusCode).toBe(409);
+      expect(response.json().message).toContain('denied by final policy revalidation');
+    }
+    const approved = { ...input, amount: 50 };
+    expect((await approve(approved)).json().toolCall.status).toBe('executed');
+    expect(execute.mock.calls).toEqual([[approved]]);
+  });
+
+  it('invalidates an outstanding external grant when overlapping wildcards change order', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-policy-order-'));
+    app = await buildApp({ dataDir, host: '127.0.0.1', logLevel: 'silent', policyPath: writePolicy(dataDir), port: 0 });
+    const tools = {
+      'docs.*': { approval: 'never', externalExecution: { grantTtlSeconds: 300 } },
+      'docs.records.*': { approval: 'never', externalExecution: { grantTtlSeconds: 30 } },
+    };
+    const apply = (rules: Record<string, unknown>) => app!.inject({
+      method: 'PUT', url: '/v1/policy', payload: { version: 1, default: { approval: 'deny' }, tools: rules },
+    });
+    expect((await apply(tools)).statusCode).toBe(200);
+    const input = { query: 'records' };
+    const toolName = 'docs.records.search';
+    const payload = { toolName, input, action: { executionMode: 'external_grant' }, agentId: 'agent', reason: 'Search' };
+    const granted = (await app.inject({ method: 'POST', url: '/v1/tool-calls', payload })).json();
+    expect(granted.status).toBe('authorized');
+    expect((await apply(Object.fromEntries(Object.entries(tools).reverse()))).statusCode).toBe(200);
+    const consume = await app.inject({
+      method: 'POST', url: `/v1/execution-grants/${granted.result.grant.id}/consume`,
+      payload: { toolName, input, toolCallId: granted.id },
+    });
+    expect(consume.statusCode).toBe(403);
+    expect(consume.json().message).toContain('policy version is no longer active');
+    expect((await app.inject('/v1/authorized-actions')).json().authorizedActions).toEqual([]);
+    expect((await app.inject('/v1/authorized-actions?status=stale')).json().authorizedActions).toMatchObject([
+      { status: 'stale', toolCall: { id: granted.id } },
+    ]);
+    const simulated = await app.inject({ method: 'POST', url: '/v1/policy/simulate', payload });
+    const current = simulated.json().trace;
+    expect(current.matchedRule).toBe('docs.records.*');
+    expect(current.policyVersionHash).not.toBe(granted.toolCall.policyVersionHash);
+    const overview = await app.inject({ method: 'GET', url: '/v1/dashboard/overview' });
+    expect(overview.json().policy.hash).toBe(current.policyVersionHash);
+  });
+
+  it('applies changed redaction paths to pending approvals and external outcomes without restarting', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-policy-redaction-'));
+    app = await buildApp({ dataDir, host: '127.0.0.1', logLevel: 'silent', policyPath: writePolicy(dataDir), port: 0 });
+    const input = { to: 'sensitive@example.com', body: 'private message', amount: 71829.12, currency: 'CUR_TEST' };
+    const toolName = 'messages.send';
+    const payload = {
+      toolName, input, agentId: 'agent', reason: 'Send', metadata: { private: 'private metadata' },
+      action: {
+        executionMode: 'external_grant',
+        context: { metadata: { apiKey: 'context credential' } },
+        resources: [{ type: 'order', metadata: { secret: 'resource credential' } }],
+        source: { type: 'example', metadata: { token: 'source credential' } },
+      },
+    };
+    const pending = (await app.inject({ method: 'POST', url: '/v1/tool-calls', payload })).json();
+    const approvalPath = `/v1/approvals/${pending.approval.id}`;
+    expect((await app.inject(approvalPath)).json().approval.operations.action.recipient).toBe(input.to);
+    const redaction = {
+      fields: ['input.to', 'input.body', 'input.amount', 'input.currency', 'result.confidential', 'metadata.private'],
+    };
+    const update = await app.inject({
+      method: 'PUT', url: '/v1/policy',
+      payload: { version: 2, default: { approval: 'required', redaction }, tools: { [toolName]: { approval: 'never', conditions: { amount: { lte: 100000 } } } } },
+    });
+    expect(update.statusCode).toBe(200);
+    const granted = (await app.inject({ method: 'POST', url: '/v1/tool-calls', payload })).json();
+    const grantPath = `/v1/execution-grants/${granted.result.grant.id}`;
+    const consumed = await app.inject({
+      method: 'POST', url: `${grantPath}/consume`, payload: { toolName, input, toolCallId: granted.id },
+    });
+    expect(consumed.statusCode).toBe(200);
+    const result = { confidential: 'private result', apiKey: 'private credential', public: 'visible' };
+    const recorded = await app.inject({
+      method: 'POST', url: `${grantPath}/outcome`,
+      payload: {
+        result, status: 'succeeded',
+        remediation: {
+          input: { to: 'remediation recipient' },
+          action: { context: { metadata: { apiKey: 'remediation credential' } } },
+          toolName: 'messages.undo', status: 'available', kind: 'exact_revert', reason: 'Undo',
+        },
+      },
+    });
+    const receipt = await app.inject(`/v1/receipts/${granted.result.receipt.id}`);
+    expect(receipt.json().receipt.signature).toEqual(expect.any(String));
+    expect(receipt.json().receipt.signature).not.toBe('[REDACTED]');
+    expect(recorded.json().receipt.signature).toBe('[REDACTED]');
+    const outcomes = {
+      recorded, receipt,
+      authorized: await app.inject('/v1/authorized-actions?status=completed'),
+      completed: await app.inject(`/v1/tool-calls/${granted.id}`),
+    };
+    for (const response of Object.values(outcomes)) expect(response.body).toContain(result.public);
+    const responses = {
+      ...outcomes,
+      trace: await app.inject(`/v1/tool-calls/${granted.id}/decision-trace`),
+      remediation: await app.inject(`/v1/tool-calls/${granted.id}/remediation-plan`),
+      queue: await app.inject('/v1/approvals/pending'),
+      approval: await app.inject(approvalPath),
+      review: await app.inject(`${approvalPath}/review`),
+      pending: await app.inject(`/v1/tool-calls/${pending.id}`),
+      audit: await app.inject('/v1/audit'),
+      export: await app.inject('/v1/audit/export'),
+    };
+    for (const [view, response] of Object.entries(responses)) {
+      expect(response.statusCode).toBe(200);
+      for (const value of [
+        input.to, input.body, String(input.amount), input.currency, result.confidential, result.apiKey,
+        'context credential', 'resource credential', 'source credential', 'private metadata',
+        'remediation recipient', 'remediation credential',
+      ]) {
+        expect.soft(response.body.includes(value), `${view} leaked ${value}`).toBe(false);
+      }
+    }
+  });
+
   it('guards full policy replacement against stale edits even when only wildcard order changed', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-policy-etag-'));
     const policyPath = path.join(dataDir, 'policy.yaml');

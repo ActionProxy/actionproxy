@@ -367,10 +367,19 @@ async function verifyTunnelProfile(consumerDirectory: string) {
       result: { externalExecution: true, grant: { id: 'grant', policyVersionHash: 'policy' }, ok: true } });
     const consume = await request('/v1/execution-grants/grant/consume');
     expect(consume.body).toEqual({ input, toolName, policyVersionHash: 'policy', toolCallId: 'email' });
-    consume.reply({});
+    const grant = {
+      consumedAt: '2026-06-18T10:00:00.000Z',
+      expiresAt: '2026-06-18T10:05:00.000Z',
+      id: 'grant',
+      inputHash: 'hash',
+      policyVersionHash: 'policy',
+      toolCallId: 'email',
+      toolName,
+    };
+    consume.reply({ grant, ok: true });
     const outcome = await request('/v1/execution-grants/grant/outcome');
     expect(outcome.body.status).toBe('succeeded');
-    outcome.reply({});
+    outcome.reply({ grant, ok: true, toolCall: { ...pending, toolName, status: 'executed' } });
     const result = await read(2);
     expect(result).toEqual(outcome.body.result);
     expect(JSON.parse(result.content[0].text)).toMatchObject({ ok: true, tool: toolName, to: input.to });
@@ -624,9 +633,18 @@ const client = new ActionProxyClient({
       return json({ id: toolCall().id, status: 'authorized', toolCall: toolCall() });
     }
     if (route === '/v1/tool-calls/' + toolCall().id) return json(toolCall());
-    if (route.endsWith('/consume')) return json({ grant: { id: 'grant_' + currentFlow }, ok: true });
+    const grant = {
+      consumedAt: '2026-06-18T10:00:00.000Z',
+      expiresAt: '2026-06-18T10:05:00.000Z',
+      id: 'grant_' + currentFlow,
+      inputHash: 'hash',
+      policyVersionHash: 'policy_v1',
+      toolCallId: toolCall().id,
+      toolName: toolCall().toolName,
+    };
+    if (route.endsWith('/consume')) return json({ grant, ok: true });
     if (route.endsWith('/outcome')) {
-      return json({ toolCall: { ...toolCall(), status: body.status === 'succeeded' ? 'executed' : 'failed' } });
+      return json({ grant, ok: true, toolCall: { ...toolCall(), status: body.status === 'succeeded' ? 'executed' : 'failed' } });
     }
     return json({ error: 'unexpected_route' }, 404);
   },

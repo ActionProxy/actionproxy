@@ -33,6 +33,14 @@ test("generated OpenAPI artifact is deterministic and current", async () => {
   assert.match(output, /OpenAPI contract is current/u);
 });
 
+test("approval and input choice reject misspelled edit fields", () => {
+  const schema = buildOpenApiDocument().components.schemas.ApproveApproval;
+  assert.equal(schema.additionalProperties, false);
+  for (const choice of schema.properties.inputDecision.oneOf) {
+    assert.equal(choice.additionalProperties, false);
+  }
+});
+
 test("policy reads and conditional writes share a revision validator", () => {
   const policy = buildOpenApiDocument().paths["/v1/policy"];
   assert.equal(policy.get.responses["200"].headers.ETag.schema.type, "string");

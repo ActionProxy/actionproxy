@@ -65,6 +65,7 @@ export interface ReportExecutionGrantOutcomeInput {
 }
 
 export interface PrepareExecutionGrantInput {
+  authorizationExpiresAt?: string;
   actor: string;
   auth?: AuthContext;
   /** Server-owned stable seed used only by replayable publication paths. */
@@ -127,6 +128,7 @@ export class ExecutionGrantService {
   async createGrant(input: {
     actor: string;
     auth?: AuthContext;
+    authorizationExpiresAt?: string;
     receipt?: ActionReceiptRecord;
     toolCall: ToolCallRecord;
     ttlSeconds?: number;
@@ -158,7 +160,11 @@ export class ExecutionGrantService {
   prepareGrant(input: PrepareExecutionGrantInput): ExecutionGrantRecord {
     const now = new Date(input.issuedAt ?? Date.now());
     if (!Number.isFinite(now.getTime())) throw new Error('Execution grant issuedAt must be a valid timestamp.');
-    const expiresAt = new Date(now.getTime() + (input.ttlSeconds ?? this.config.ttlSeconds) * 1000).toISOString();
+    const expiresAt = new Date(Math.min(
+      now.getTime() + (input.ttlSeconds ?? this.config.ttlSeconds) * 1000,
+      input.receipt?.expiresAt ? Date.parse(input.receipt.expiresAt) : Infinity,
+      input.authorizationExpiresAt ? Date.parse(input.authorizationExpiresAt) : Infinity,
+    )).toISOString();
     const deterministic = input.deterministicSeed
       ? this.config.macKeys
         ? parseMacEnvelope(new MacKeyring(this.config.macKeys).sign('execution_grant_id', input.deterministicSeed))!.tag
@@ -343,7 +349,13 @@ export class ExecutionGrantService {
         throw new ForbiddenError('Execution grant cannot be dispatched because execution authorization is unavailable.');
       }
       await this.beforeDispatch?.(toolCall, input.input, auth);
-      const grantTtlMs = Date.parse(grant.expiresAt) - Date.now();
+      const validUntil = Math.min(
+        Date.parse(grant.expiresAt),
+        receipt?.expiresAt ? Date.parse(receipt.expiresAt) : Infinity,
+        approval?.authorization ? Date.parse(approval.authorization.expiresAt) : Infinity,
+      );
+      if (!Number.isFinite(validUntil)) throw new ConflictError('Execution authorization has an invalid deadline.');
+      const grantTtlMs = validUntil - Date.now();
       if (grantTtlMs <= 0) throw new ConflictError('Execution grant has expired.');
       try {
         const authorizationBinding = buildExecutionAuthorizationBinding({ approval, attempt, toolCall });
@@ -361,6 +373,7 @@ export class ExecutionGrantService {
         throw error;
       }
       const atomicInput: AtomicGrantDispatchInput = {
+        authorizationExpiresAt: new Date(Math.min(validUntil, Date.parse(consumedAuthorization.expiresAt))).toISOString(),
         attemptId: attempt.id,
         dispatchedAt: new Date().toISOString(),
         grantId: grant.id,
@@ -373,6 +386,9 @@ export class ExecutionGrantService {
         ? await this.grantDispatchCoordinator.dispatch({ atomicInput, attempt, grant, toolCall })
         : await this.store.consumeExecutionGrantAndDispatchAttemptAtomically(atomicInput);
       if (dispatch.outcome === 'grant_not_found') throw new NotFoundError(`Execution grant not found: ${grantId}`);
+      if (dispatch.outcome === 'grant_expired') {
+        throw new ConflictError('Execution authorization expired before dispatch.');
+      }
       if (dispatch.outcome === 'grant_already_consumed') {
         throw new ConflictError('Execution grant has already been consumed.');
       }

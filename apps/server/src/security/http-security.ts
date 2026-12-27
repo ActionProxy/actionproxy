@@ -5,6 +5,10 @@ import type { AuthContext, JsonObject } from '../models';
 import type { AuthService } from './auth-service';
 
 declare module 'fastify' {
+  interface FastifyInstance {
+    readonly gatewayRateLimit: Readonly<AuthConfig['rateLimit']>;
+  }
+
   interface FastifyRequest {
     authContext?: AuthContext;
   }
@@ -75,6 +79,10 @@ export function registerSecurityHooks(
   authService: AuthService,
   options: SecurityHookOptions = {},
 ): void {
+  // Expose the enforced limit in Fastify route metadata. The global hook
+  // protects every route, including routes without explicit metadata.
+  const rateLimit = Object.freeze({ ...config.auth.rateLimit });
+  app.decorate('gatewayRateLimit', rateLimit);
   const buckets = new Map<string, RateBucket>();
   const mcpRequestAuthentication = options.mcpRequestAuthentication;
   const projectHttpError = options.projectHttpError;
@@ -87,7 +95,7 @@ export function registerSecurityHooks(
       return reply.status(204).send();
     }
 
-    enforceRateLimit(buckets, request, config.auth.rateLimit);
+    enforceRateLimit(buckets, request, rateLimit);
 
     if (config.auth.pqc?.profile === 'pqc_required') {
       const pathname = request.routeOptions.url ?? (request.url.split('?')[0] ?? '');
@@ -150,7 +158,17 @@ export function registerSecurityHooks(
     }
     const projected = projectHttpError?.(error);
     if (projected) return reply.status(projected.statusCode).send(projected.body);
-    return reply.send(error);
+    if (error && typeof error === 'object' && 'statusCode' in error &&
+        typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.send(error);
+    }
+    // Parser and storage errors may quote private payloads or filesystem paths.
+    request.log.error({ errorType: error instanceof Error ? error.name : 'UnknownError' }, 'Unhandled gateway error');
+    return reply.status(500).send({
+      error: 'internal_error',
+      message: 'The gateway could not complete this request. Check its logs before retrying.',
+      requestId: request.id,
+    });
   });
 }
 

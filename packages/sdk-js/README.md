@@ -44,8 +44,7 @@ npm install --save-exact @actionproxy/sdk-js@0.1.1
 ```
 
 The npm release supports Node 22–24. To test the newer recovery behavior,
-use a [source tarball](#source-tarball-fallback) instead. Both packages can
-report the same version.
+use a [source tarball](#source-tarball-fallback) built from this checkout.
 
 ## Govern one downstream effect
 
@@ -80,7 +79,8 @@ try {
   });
   console.log(toolCall.id, toolCall.status);
 } catch (error) {
-  console.error(error.toolCall?.status ?? error.message);
+  const status = error.toolCall?.status;
+  console.error(status === "rejected" || status === "blocked" ? status : error.message);
   process.exitCode = 1;
 } finally {
   console.log("Callback calls:", calls);
@@ -182,10 +182,19 @@ before any further action. The following details apply to the source build.
 - `ActionProxyReplayError` extends `ActionProxyExternalActionError`. A
   completed same-key replay skips the callback. Inspect `toolCall` and the
   optional `storedResult`, which may be redacted.
+- If the grant consumption response is lost, the callback stays idle.
+  `ActionProxyExternalActionError` includes the action and grant IDs in
+  its message, the authorized `toolCall` and the original `causeError`.
+  Check `client.listExecutionAttempts(error.toolCall.id)` before retrying.
+  Explicit gateway rejections such as HTTP 409 raise `ActionProxyApiError`.
 - After dispatch, `ActionProxyExternalActionError.execution` includes
   `grantId`, `downstreamStatus` and `reportConfirmed`. If both operations
   failed, `causeError` holds the callback error and `execution.reportingError`
   holds the reporting error.
+- A custom client must return the complete consumed grant with both its
+  consumption and outcome responses. The runner checks the action, tool,
+  input and policy hashes, timestamps and any receipt IDs and hashes before
+  confirming the outcome.
 - With `gatedTool` polling enabled, a previous pending approval is preserved
   as `submittedApproval` after the call leaves the pending state.
 
@@ -195,13 +204,13 @@ From the reviewed ActionProxy checkout after the frozen install, pack the
 SDK. The package builds during packing.
 
 ```bash
-corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.1.1.tgz
+corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.2.0.tgz
 ```
 
 From your application directory, substitute the actual checkout path.
 
 ```bash
-npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.1.1.tgz
+npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.2.0.tgz
 ```
 
 Record the source revision and archive digest. A local path needs an

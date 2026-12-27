@@ -69,6 +69,7 @@ export interface ToolCallRecord {
   contentInfluence?: ContentInfluenceEvidence;
   influenceScopeId?: string;
   inputHash?: string;
+  actionEnvelope?: { executionMode: "local_mock" | "external_grant" };
   actionEnvelopeHash?: string;
   policyReason?: string;
   policyVersionHash?: string;
@@ -159,6 +160,7 @@ export type AuthorizedActionStatus =
   | "consumed"
   | "expired"
   | "failed"
+  | "stale"
   | "waiting";
 
 export interface AuthorizedActionSummary {

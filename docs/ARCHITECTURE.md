@@ -105,6 +105,14 @@ approval in the same transaction as the call in both `createToolCall` and
 `createToolCallIdempotentlyAtomically`. If either insert fails, roll back both
 and any new idempotency record.
 
+Rejection, cancellation and expiry close the pending call in the same
+transaction as the approval. `listPendingApprovals(expiresThrough)` may use
+the inclusive UTC cutoff to avoid loading unrelated payloads during expiry
+checks. The service still checks each deadline. At grant dispatch, compare
+the stored grant expiry and the optional `authorizationExpiresAt` with
+the current time **after** acquiring the write lock. Return `grant_expired`
+without consuming anything if the deadline has passed.
+
 For the runner queue, `listExecutionGrants` sorts by `createdAt`, then `id`,
 both descending. Apply workspace and availability filters before the limit.
 When `availableAt` is set, include only unconsumed grants that expire after
@@ -173,8 +181,9 @@ non-serializable process-local authority bound to current lifecycle state.
 Local tool closures cannot be called through `ToolRegistry` without consuming
 that authority.
 
-External runners receive a signed, exact, expiring, single-use grant. Grant
-consumption atomically reserves one execution attempt before dispatch. A grant
+External authorization reserves one execution attempt and binds a signed,
+expiring, single-use grant to it. Consuming the grant atomically marks that
+attempt dispatched. The runner can now invoke the downstream tool. A grant
 is bound to workspace, tool call, tool name, input and envelope hashes, policy,
 receipt, expiry, and nonce. A replay, mismatch, stale policy, expired grant, or
 second consumer fails before dispatch.

@@ -265,6 +265,34 @@ The design baseline is OWASP ASVS for application controls, OWASP API Security T
 - Body size limit, basic rate limiting, strict CORS allowlist, and security headers.
 - Local integration secret writes blocked in enterprise auth modes; enterprise secrets must come from environment or secret injection.
 
+## Request limits
+
+The gateway counts requests before authentication and body parsing. The
+default is 600 requests per 60 seconds, per client IP, HTTP method and route
+template. Changing a resource ID, query string or credential does not reset
+the counter. The gateway returns HTTP 429 when the budget is exhausted.
+`ACTIONPROXY_RATE_LIMIT_MAX` and `ACTIONPROXY_RATE_LIMIT_WINDOW_MS` must
+be positive safe integers. Invalid values stop startup.
+
+Counters are local to one process and reset on restart. Clients behind one
+proxy may share a budget. Enforce additional limits at the trusted ingress
+when traffic is distributed or client addresses are shared.
+
+## Operational boundaries
+
+Redaction applies when the API projects records. The active policy can mask
+values in older records, including approval edits, policy evidence, receipt
+outcomes and audit exports. Removing a mask can make stored data visible
+again. Restrict access to storage, backups, exports and policy changes.
+Field paths cannot identify every copy of a value echoed by a tool in free
+text or under a different key. Avoid sending credentials in tool arguments.
+
+The decision, execution attempt, downstream effect and audit append do not
+share a transaction. A crash or storage outage can leave an incomplete
+history even when the available hash chain verifies. Operate a single
+gateway writer. Use [recovery checks](TROUBLESHOOTING.md#a-request-timed-out-or-the-runner-stopped)
+and independent provider records to resolve uncertain effects.
+
 ## Still not claimed
 
 ActionProxy does not yet claim:

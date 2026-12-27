@@ -40,11 +40,21 @@ export interface PolicyProviderEvaluation {
   trace: PolicyEvaluationTrace;
 }
 
+/** Preserve existing identities unless wildcard precedence affects enforcement. */
+export function hashPolicy(policy: PolicyFile): string {
+  const wildcardOrder = Object.keys(policy.tools).filter((pattern) => pattern.endsWith('.*'));
+  // Only overlapping namespaces can match the same tool. In sorted order,
+  // a prefix is immediately followed by one of its descendants, if any.
+  const prefixes = wildcardOrder.map((pattern) => pattern.slice(0, -1)).sort();
+  const overlaps = prefixes.some((prefix, i) => prefixes[i + 1]?.startsWith(prefix));
+  return hashJson(overlaps ? { policy, wildcardOrder } : policy);
+}
+
 export function createYamlPolicyProvider(
   policy: PolicyFile,
   identity: { policyVersionHash?: string; policyVersionId?: string } = {},
 ): DeterministicPolicyProvider {
-  const policyDigest = identity.policyVersionHash ?? hashJson(policy);
+  const policyDigest = identity.policyVersionHash ?? hashPolicy(policy);
   return {
     descriptor: {
       evaluatorVersion: POLICY_EVALUATOR_VERSION,

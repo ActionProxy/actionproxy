@@ -505,7 +505,7 @@ describe('ActionProxyClient', () => {
         grant: {
           consumedAt: now,
           expiresAt: '2026-06-18T10:05:00.000Z',
-          id: 'grant_1',
+          id: 'grant/1',
           inputHash: 'hash_1',
           policyVersionHash: 'policy_hash_1',
           toolCallId: 'toolcall_1',
@@ -527,7 +527,7 @@ describe('ActionProxyClient', () => {
         toolCallId: 'toolcall_1',
         toolName: 'docs.search',
       }),
-    ).resolves.toMatchObject({ ok: true, grant: { id: 'grant_1' } });
+    ).resolves.toMatchObject({ ok: true, grant: { id: 'grant/1' } });
 
     expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:8787/v1/execution-grants/grant%2F1/consume', {
       body: JSON.stringify({
@@ -550,7 +550,7 @@ describe('ActionProxyClient', () => {
         grant: {
           consumedAt: now,
           expiresAt: '2026-06-18T10:05:00.000Z',
-          id: 'grant_1',
+          id: 'grant/1',
           inputHash: 'hash_1',
           policyVersionHash: 'policy_hash_1',
           receiptHash: 'receipt_hash_1',
@@ -878,6 +878,153 @@ describe('runExternalAction', () => {
     toolName: 'docs.search',
   };
 
+  const authorizedCall = toolCall({
+    input: { query: 'approved edit' },
+    inputHash: 'approved_hash',
+    policyVersionHash: 'policy_hash',
+    result: { grant: { id: 'grant_1' } },
+    status: 'authorized',
+  });
+  const consumedGrant = {
+    consumedAt: now,
+    expiresAt: '2026-06-18T10:05:00.000Z',
+    id: 'grant_1',
+    inputHash: authorizedCall.inputHash,
+    policyVersionHash: authorizedCall.policyVersionHash,
+    toolCallId: authorizedCall.id,
+    toolName: authorizedCall.toolName,
+  };
+
+  it('retains the action, grant and transport cause after a lost consumption acknowledgment', async () => {
+    const lost = new TypeError('read interrupted');
+    const fetch = vi.fn<ActionProxyFetch>()
+      .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorizedCall })))
+      .mockResolvedValueOnce(jsonResponse(authorizedCall))
+      .mockResolvedValueOnce({ ok: true, status: 200, text: async () => { throw lost; } });
+    const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+    const execute = vi.fn();
+    const result = runExternalAction({ ...action, client, execute });
+    await expect(result).rejects.toBeInstanceOf(ActionProxyExternalActionError);
+    await expect(result).rejects.toMatchObject({
+      causeError: lost,
+      message: expect.stringMatching(/grant_1.*toolcall_1.*[Rr]econcile/),
+      toolCall: authorizedCall,
+      execution: undefined,
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps the approved arguments separate from mutable client state during consumption', async () => {
+    const cached = { ...authorizedCall, input: { nested: { query: 'approved' } } };
+    const client = {
+      submitToolCall: async () => submitResponse({ toolCall: cached }),
+      waitForToolCall: async () => cached,
+      consumeExecutionGrant: async (_id: string, request: { input: typeof cached.input }) => {
+        expect(request.input.nested.query).toBe('approved');
+        cached.input.nested.query = 'later cache update';
+        request.input.nested.query = 'later client update';
+        return { ok: true, grant: consumedGrant };
+      },
+      reportExecutionGrantOutcome: async () => ({ ok: true, grant: consumedGrant, toolCall: toolCall() }),
+    };
+    const execute = vi.fn(async () => ({ rows: 1 }));
+    await runExternalAction({ ...action, client: client as unknown as RunExternalActionClient, execute });
+    const input = { nested: { query: 'approved' } };
+    expect(execute).toHaveBeenCalledExactlyOnceWith(input, expect.objectContaining({ toolCall: expect.objectContaining({ input }) }));
+  });
+
+  it.each([
+    { inputHash: 'other' },
+    { policyVersionHash: 'other' },
+    { consumedAt: '2026-06-18T10:01:00.000Z' },
+    { expiresAt: '2026-06-18T10:06:00.000Z' },
+    { receiptId: 'other' },
+    { receiptHash: 'other' },
+  ])('retains unconfirmed evidence when the outcome changes the consumed grant (%j)', async (change) => {
+    const grant = { ...consumedGrant, receiptId: 'receipt_1', receiptHash: 'receipt_hash' };
+    const fetch = vi.fn<ActionProxyFetch>()
+      .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorizedCall })))
+      .mockResolvedValueOnce(jsonResponse(authorizedCall))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, grant }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, grant: { ...grant, ...change }, toolCall: toolCall() }));
+    const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+    const execute = vi.fn(async () => ({ rows: 1 }));
+    await expect(runExternalAction({ ...action, client, execute })).rejects.toMatchObject({
+      execution: { downstreamStatus: 'succeeded', grantId: grant.id, reportConfirmed: false },
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['empty', {}],
+    ['negative', { ok: false, grant: consumedGrant }],
+    ...Object.keys(consumedGrant).map<[string, unknown]>((key) =>
+      [key, { ok: true, grant: { ...consumedGrant, [key]: 'wrong' } }]),
+  ])('does not execute after a 2xx consume response with invalid %s evidence', async (_, body) => {
+    const fetch = vi.fn<ActionProxyFetch>()
+      .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorizedCall })))
+      .mockResolvedValueOnce(jsonResponse(authorizedCall))
+      .mockResolvedValueOnce(jsonResponse(body));
+    const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+    const execute = vi.fn(async () => ({ rows: 1 }));
+    const result = runExternalAction({ ...action, client, execute });
+    await expect(result).rejects.toThrow(/grant_1/);
+    expect(execute).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops before polling when the submission contradicts the embedded status', async () => {
+    const fetch = vi.fn<ActionProxyFetch>()
+      .mockResolvedValueOnce(jsonResponse(submitResponse({ status: 'blocked', toolCall: authorizedCall })))
+      .mockResolvedValueOnce(jsonResponse(authorizedCall));
+    const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+    const execute = vi.fn();
+    await expect(runExternalAction({ ...action, client, execute })).rejects.toThrow(/inconsistent submission/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([{ id: 'unrelated' }, { toolName: 'other.tool' }, { input: null }])(
+    'does not consume an authorization inconsistent with the submission (%j)',
+    async (overrides) => {
+      const fetch = vi.fn<ActionProxyFetch>()
+        .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorizedCall })))
+        .mockResolvedValueOnce(jsonResponse({ ...authorizedCall, ...overrides }));
+      const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+      const execute = vi.fn();
+      await expect(runExternalAction({ ...action, client, execute })).rejects.toThrow(/toolcall_1/);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['succeeded', 'unknown_outcome'] as const)(
+    'keeps %s evidence when a 2xx outcome response confirms the wrong action',
+    async (downstreamStatus) => {
+      const fetch = vi.fn<ActionProxyFetch>()
+        .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorizedCall })))
+        .mockResolvedValueOnce(jsonResponse(authorizedCall))
+        .mockResolvedValueOnce(jsonResponse({ ok: true, grant: consumedGrant }))
+        .mockResolvedValueOnce(jsonResponse({
+          ok: true,
+          grant: consumedGrant,
+          toolCall: toolCall({ id: 'unrelated', status: downstreamStatus === 'succeeded' ? 'executed' : 'failed' }),
+        }));
+      const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
+      const execute = vi.fn(async () => {
+        if (downstreamStatus === 'unknown_outcome') throw new Error('Connection lost');
+        return { rows: 1 };
+      });
+      await expect(runExternalAction({ ...action, client, execute })).rejects.toMatchObject({
+        execution: { downstreamStatus, grantId: 'grant_1', reportConfirmed: false },
+      });
+      expect(execute).toHaveBeenCalledExactlyOnceWith({ query: 'approved edit' }, expect.any(Object));
+      expect(fetch).toHaveBeenCalledTimes(4);
+    },
+  );
+
   it.each(['submit', 'poll', 'withheld'] as const)('surfaces completed %s replay without consuming again', async (mode) => {
     const executed = toolCall({ result: { externalExecutionOutcome: { rows: 1 } }, resultWithheld: mode === 'withheld' });
     const initial = mode === 'poll' ? toolCall({ status: 'pending_approval' }) : executed;
@@ -938,7 +1085,7 @@ describe('runExternalAction', () => {
     const fetch = vi.fn<ActionProxyFetch>()
       .mockResolvedValueOnce(jsonResponse(submitResponse({ toolCall: authorized })))
       .mockResolvedValueOnce(jsonResponse(authorized))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, grant: { id: 'grant_1' } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, grant: consumedGrant }))
       .mockRejectedValueOnce(reportingError);
     const client = new ActionProxyClient({ baseUrl: 'http://actionproxy.test', fetch });
     const execute = vi.fn(async () => {
@@ -1212,6 +1359,7 @@ describe('runExternalAction', () => {
       })),
       reportExecutionGrantOutcome: vi.fn(async () => ({
         grant: {
+          consumedAt: now,
           expiresAt: '2026-06-18T10:05:00.000Z',
           id: 'grant_1',
           inputHash: 'hash_1',
@@ -1219,7 +1367,7 @@ describe('runExternalAction', () => {
           toolName: 'crm.update_account',
         },
         ok: true as const,
-        toolCall: toolCall({ status: 'failed' }),
+        toolCall: toolCall({ id: 'toolcall_external', toolName: 'crm.update_account', status: 'failed' }),
       })),
       submitToolCall: vi.fn(async () => submitted),
       waitForToolCall: vi.fn(async () => authorized),
@@ -1237,7 +1385,11 @@ describe('runExternalAction', () => {
         requestedBy: 'runner@example.com',
         toolName: 'crm.update_account',
       }),
-    ).rejects.toMatchObject({ causeError: expect.any(Error) });
+    ).rejects.toMatchObject({
+      causeError: expect.any(Error),
+      toolCall: { status: 'failed' },
+      execution: { downstreamStatus: 'unknown_outcome', reportConfirmed: true },
+    });
 
     expect(client.reportExecutionGrantOutcome).toHaveBeenCalledWith('grant_1', {
       error: 'CRM unavailable',

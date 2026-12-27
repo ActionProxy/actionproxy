@@ -9,6 +9,7 @@ import type {
   IdempotencyRecord,
   ToolCallRecord,
 } from '../models';
+import { createPgPool } from './migrate';
 import { PostgresStore } from './postgres-store';
 import { deriveCanonicalPolicyContext } from '../contracts/action-request';
 import { buildApprovalAuthorization, type ApprovalAuthorizationV1 } from '../contracts/approval-authorization';
@@ -220,6 +221,47 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
     });
   });
 
+  it('does not approve a request that expires while waiting for a row lock', async () => {
+    const pool = await createPgPool(databaseUrl!);
+    const locker = await pool.connect!();
+    try {
+      const { rows } = await locker.query<{ expiry: Date }>("SELECT clock_timestamp() + interval '1500 ms' AS expiry");
+      const expiry = rows[0]!.expiry;
+      const fixture = authorizedApproval({ expiresAt: expiry.toISOString() });
+      await stores[0]!.createToolCall(fixture.toolCall, fixture.approval);
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM approvals WHERE id = $1 FOR UPDATE', [fixture.approval.id]);
+      const pending = stores[1]!.recordApprovalDecisionAtomically({
+        approvalId: fixture.approval.id,
+        authorization: fixture.guard,
+        approvedEnvelopeHash: 'approved_envelope_hash',
+        approvedInputHash: 'approved_input_hash',
+        decision: decision('reviewer', fixture.authorization),
+        reviewHash: 'review_hash',
+        updatedAt: new Date().toISOString(),
+      });
+      // Prove the decision reached Postgres before expiry. Release the lock only
+      // once the database clock has crossed the deadline.
+      try {
+        await expect.poll(async () => {
+          const result = await locker.query(
+            'SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND clock_timestamp() < $1',
+            [expiry],
+          );
+          return result.rows.length;
+        }, { timeout: 1500 }).toBe(1);
+        await locker.query('SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM $1::timestamptz - clock_timestamp())))', [expiry]);
+      } finally {
+        await locker.query('ROLLBACK');
+      }
+      expect((await pending).outcome).toBe('expired');
+      expect((await stores[0]!.getToolCall(fixture.toolCall.id))?.status).toBe('rejected');
+    } finally {
+      locker.release();
+      await pool.end();
+    }
+  }, 10_000);
+
   it('uses database time and rejects mutation while cancel and approval compete for one terminal state', async () => {
     const expired = authorizedApproval({
       expiresAt: '2001-01-01T00:00:00.000Z',
@@ -241,6 +283,7 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
       });
     expect(expiredResult).toMatchObject({ approval: { status: 'expired' }, outcome: 'expired' });
     expect(expiredResult.approval?.decisions ?? []).toEqual([]);
+    expect((await stores[0]!.getToolCall(expired.toolCall.id))?.status).toBe('rejected');
 
     const mutated = authorizedApproval({
       id: `approval_mutated_${randomUUID()}`,
@@ -328,6 +371,7 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
       updatedAt: new Date().toISOString(),
     });
     expect(cancellation.outcome).toBe('cancelled');
+    expect((await stores[0]!.getToolCall(submitted.toolCall.id))?.status).toBe('rejected');
 
     await expect(
       service.approveApproval(submitted.approval!.id, {
@@ -672,7 +716,7 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
     expect((await stores[0]!.getExecutionGrant(grant.id))?.consumedAt).toBeUndefined();
   });
 
-  it('atomically consumes one Postgres grant with its dispatch reservation', async () => {
+  async function bindExternalGrant(expiresAt?: string) {
     const suffix = randomUUID();
     const toolCall = executionToolCall(`toolcall_grant_${suffix}`);
     await stores[0]!.createToolCall(toolCall);
@@ -686,6 +730,7 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
     });
     await stores[0]!.reserveExecutionAttemptAtomically(attempt);
     const grant = executionGrant({
+      ...(expiresAt ? { expiresAt } : {}),
       id: `grant_dispatch_${suffix}`,
       inputHash: toolCall.inputHash,
       policyVersionHash: toolCall.policyVersionHash,
@@ -701,7 +746,27 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
       updatedAt: '2026-07-12T08:10:01.000Z',
       workspaceId: attempt.workspaceId,
     });
+    return { attempt, grant, toolCall };
+  }
 
+  it.each(['grant', 'authorization'])('checks %s expiry at dispatch despite stale caller time', async (deadline) => {
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    const { attempt, grant, toolCall } = await bindExternalGrant(deadline === 'grant' ? expired : undefined);
+    await expect(stores[0]!.consumeExecutionGrantAndDispatchAttemptAtomically({
+      attemptId: attempt.id,
+      authorizationExpiresAt: deadline === 'authorization' ? expired : undefined,
+      dispatchedAt: new Date(Date.now() - 120_000).toISOString(),
+      grantId: grant.id,
+      reservationOwner: attempt.reservationOwner,
+      toolCallId: toolCall.id,
+      workspaceId: attempt.workspaceId,
+    })).resolves.toMatchObject({ outcome: 'grant_expired' });
+    expect((await stores[0]!.getExecutionGrant(grant.id))?.consumedAt).toBeUndefined();
+    expect((await stores[0]!.getExecutionAttempt(attempt.id))?.state).toBe('reserved');
+  });
+
+  it('atomically consumes one Postgres grant with its dispatch reservation', async () => {
+    const { attempt, grant, toolCall } = await bindExternalGrant();
     const dispatches = await Promise.all(
       Array.from({ length: 12 }, (_, index) =>
         stores[index % stores.length]!.consumeExecutionGrantAndDispatchAttemptAtomically({
@@ -776,9 +841,11 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
     const attempts = await stores[1]!.listExecutionAttempts('default', { toolCallId: replay.toolCall.id });
 
     expect(execute).toHaveBeenCalledOnce();
-    expect(replay.toolCall.status).toBe('submitted');
-    expect(attempts).toMatchObject([{ state: 'dispatched' }]);
-    expect(attempts[0]!.outcome).toBeUndefined();
+    expect(replay.toolCall.status).toBe('executed');
+    expect(replay.toolCall.result).toEqual({ ok: true, input: request.input });
+    expect(attempts).toMatchObject([{ state: 'succeeded', outcome: { status: 'succeeded' } }]);
+    const receipt = await stores[1]!.getActionReceiptByToolCallId(replay.toolCall.id);
+    expect(receipt?.outcome?.status).toBe('succeeded');
   });
 
   it('persists canonical request hashes and policy provenance', async () => {

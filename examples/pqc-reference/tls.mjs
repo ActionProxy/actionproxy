@@ -127,8 +127,18 @@ export async function probeTlsReference() {
     const wrongHostname = await expectRejected(proxy.url, { ca: credentials.cert, servername: 'wrong.example' });
     const oversizeHeaders = await probeRequest(proxy.url, { ca: credentials.cert, headers: { authorization: 's'.repeat(HEADER_LIMIT + 1) } });
     assert.equal(oversizeHeaders.status, 431);
-    const oversizeBody = await probeRequest(proxy.url, { ca: credentials.cert, body: Buffer.alloc(BODY_LIMIT + 1) });
+    // A server can reject a declared length before reading the body. Sending
+    // a megabyte concurrently races that early response with a broken pipe.
+    const oversizeDeclaration = await probeRequest(proxy.url, {
+      ca: credentials.cert, headers: { 'content-length': String(BODY_LIMIT + 1) },
+    });
+    assert.equal(oversizeDeclaration.status, 413);
+    // Also send every byte without a length so the streaming limit is tested.
+    const oversizeBody = await probeRequest(proxy.url, {
+      ca: credentials.cert, chunked: true, body: Buffer.alloc(BODY_LIMIT + 1),
+    });
     assert.equal(oversizeBody.status, 413);
+    assert.equal(proxy.stats.rejectedBodies, 2);
     assert.equal(backendRequests, 1);
     return {
       version: 'actionproxy.pqc-tls-evidence.v1',
@@ -138,7 +148,7 @@ export async function probeTlsReference() {
       classicalOnlyPeer: { result: 'rejected', code: classical },
       untrustedCertificate: { result: 'rejected', code: untrustedCertificate },
       wrongHostname: { result: 'rejected', code: wrongHostname },
-      bounds: { headerBytes: HEADER_LIMIT, bodyBytes: BODY_LIMIT, testedBearerHeaderBytes: 8199, oversizedHeaderStatus: oversizeHeaders.status, oversizedBodyStatus: oversizeBody.status },
+      bounds: { headerBytes: HEADER_LIMIT, bodyBytes: BODY_LIMIT, testedBearerHeaderBytes: 8199, oversizedHeaderStatus: oversizeHeaders.status, oversizedDeclarationStatus: oversizeDeclaration.status, oversizedBodyStatus: oversizeBody.status },
       forwardedIdentityHeaders: 'stripped; gateway must not trust forwarded transport claims',
       certificateAuthentication: { algorithm: new X509Certificate(credentials.cert).publicKey.asymmetricKeyType, assurance: 'classical ECDSA; local trust anchor explicitly supplied, NOT PQ peer authentication' },
       backendTransport: 'plaintext same-host loopback; isolate the gateway from other networks and untrusted local principals',
@@ -158,7 +168,10 @@ export function probeRequest(url, options = {}) {
       method: 'POST', agent: false, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
       ecdhCurve: options.ecdhCurve ?? TLS_GROUP, ca: options.ca, servername: options.servername ?? 'localhost',
       rejectUnauthorized: true, maxHeaderSize: HEADER_LIMIT, timeout: 8_000,
-      headers: { 'content-length': String(body.length), ...options.headers },
+      headers: {
+        ...(options.chunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': String(body.length) }),
+        ...options.headers,
+      },
     }, async (response) => {
       try { resolve({ status: response.statusCode, body: (await readBounded(response)).toString('utf8'), transport }); }
       catch (error) { reject(error); }

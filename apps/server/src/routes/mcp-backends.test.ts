@@ -27,6 +27,8 @@ afterEach(async () => {
 });
 
 describe('Streamable MCP adapter-to-core storage conformance', () => {
+  // SQLite launches a process per operation. Allow time for the full
+  // multi-request flow without extending any gateway request deadline.
   for (const storage of storageCases()) {
     const test = storage.available ? it : it.skip;
     test(`runs allow, replay/conflict, approval edit, and status through ${storage.name}`, async () => {
@@ -165,7 +167,7 @@ describe('Streamable MCP adapter-to-core storage conformance', () => {
           decisionV1: { outcome: 'require_approval', version: 'actionproxy.decision.v1' },
         },
       });
-    });
+    }, 30_000);
 
     test(`carries signed-session content influence through ${storage.name} without trusting caller metadata`, async () => {
       const workspaceId = `mcp_influence_${storage.name}_${randomUUID()}`;
@@ -325,7 +327,7 @@ describe('Streamable MCP adapter-to-core storage conformance', () => {
         structuredContent: { actionproxy: { decision: 'allow', status: 'executed' } },
       });
       expect(dispatches).toBe(2);
-    });
+    }, 30_000);
   }
 
   it('fails closed on a throwing policy provider before executor invocation', async () => {
@@ -609,7 +611,7 @@ describe('Streamable MCP adapter-to-core storage conformance', () => {
       expect(projection.body).not.toContain(rawResultCanary);
       expect(projection.body).not.toContain(rawErrorCanary);
     }
-  });
+  }, 30_000);
 
   it('does not cancel or retry a timed-out real dispatch and replays only the completed stored action', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-mcp-timeout-'));

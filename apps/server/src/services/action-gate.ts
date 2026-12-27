@@ -22,6 +22,7 @@ import type { PolicyEvaluationContext } from '../policy/evaluate-policy';
 import {
   createYamlPolicyProvider,
   evaluatePolicyProvider,
+  hashPolicy,
   type DeterministicPolicyProvider,
   type PolicyProviderEvaluation,
 } from '../policy/policy-provider';
@@ -114,6 +115,7 @@ export interface ExecutionGrantIssuer {
   createGrant(input: {
     actor: string;
     auth?: AuthContext;
+    authorizationExpiresAt?: string;
     receipt?: ActionReceiptRecord;
     toolCall: ToolCallRecord;
     ttlSeconds?: number;
@@ -483,7 +485,7 @@ export class ActionProxyService {
       agentId: effectiveRequest.agentId,
       reason: effectiveRequest.reason,
       metadata: effectiveRequest.metadata ?? {},
-      status: prepared && evaluation.decision === 'deny' ? 'blocked' : 'submitted',
+      status: evaluation.decision === 'deny' ? 'blocked' : 'submitted',
       decision: evaluation.decision,
       authorizationDecision: evaluation.decision,
       authorizationReason: evaluation.reason,
@@ -619,6 +621,21 @@ export class ActionProxyService {
       toolName: effectiveRequest.toolName,
       workspaceId,
     };
+    // Submission is visible to same-key retries before the first event is
+    // appended. Leave a terminal record if preparation cannot be evidenced.
+    const submissionFailed = async (error: unknown): Promise<never> => {
+      const reason = 'Submission evidence could not be recorded.';
+      if (!prepared && pendingCandidate) {
+        await this.cancelApproval(pendingCandidate.approval.id, {
+          cancelledBy: 'actionproxy:submission', reason,
+        }, undefined, { source: 'system' });
+      } else if (!prepared && toolCall.status === 'submitted') {
+        const receipt = await this.deps.store.getActionReceiptByToolCallId(toolCall.id);
+        await this.failToolCall(toolCall, toolCall.input, actor, reason, options.auth, receipt);
+      }
+      throw error;
+    };
+    const auditSubmission: typeof this.audit = (type, payload) => this.audit(type, payload).catch(submissionFailed);
     if (prepared) {
       await this.recordPreparedSubmissionPublishedBestEffort({
         actor,
@@ -633,8 +650,8 @@ export class ActionProxyService {
         // telemetry cannot roll it back or strand a reviewable approval.
       }
     } else {
-      await this.deps.policyDetector?.observeTool(observation);
-      await this.audit('tool_call.submitted', {
+      await this.deps.policyDetector?.observeTool(observation).catch(submissionFailed);
+      await auditSubmission('tool_call.submitted', {
       toolCallId: toolCall.id,
       actor,
       auth: options.auth,
@@ -650,7 +667,7 @@ export class ActionProxyService {
         toolName: effectiveRequest.toolName,
       },
       });
-      await this.audit('action.envelope_created', {
+      await auditSubmission('action.envelope_created', {
       toolCallId: toolCall.id,
       actor,
       auth: options.auth,
@@ -674,7 +691,7 @@ export class ActionProxyService {
       },
       });
       if (contentInfluence) {
-        await this.audit('content.influence_evaluated', {
+        await auditSubmission('content.influence_evaluated', {
         toolCallId: toolCall.id,
         actor,
         auth: options.auth,
@@ -697,7 +714,7 @@ export class ActionProxyService {
       contentInfluence?.evidence.baseDecision !== 'deny' &&
       contentInfluence?.evidence.effectiveDecision === 'deny'
     ) {
-      await this.audit('content.influence_denied', {
+      await auditSubmission('content.influence_denied', {
         toolCallId: toolCall.id,
         actor,
         auth: options.auth,
@@ -710,12 +727,8 @@ export class ActionProxyService {
     }
 
     if (evaluation.decision === 'deny') {
-      if (toolCall.status !== 'blocked') {
-        toolCall = { ...toolCall, status: 'blocked', updatedAt: new Date().toISOString() };
-        await this.deps.store.updateToolCall(toolCall);
-      }
       if (!prepared) {
-        await this.audit('policy.deny', {
+        await auditSubmission('policy.deny', {
           toolCallId: toolCall.id,
           actor,
           auth: options.auth,
@@ -748,7 +761,7 @@ export class ActionProxyService {
       }
       const reviewHash = approval.reviewHash;
       if (!prepared) {
-        await this.audit('policy.require_approval', {
+        await auditSubmission('policy.require_approval', {
           toolCallId: toolCall.id,
           actor,
           auth: options.auth,
@@ -759,7 +772,7 @@ export class ActionProxyService {
           data: { reason: evaluation.reason, risk: evaluation.risk, matchedRule: evaluation.matchedRule },
         });
         if (influenceIntroducedApproval) {
-          await this.audit('content.influence_approval_required', {
+          await auditSubmission('content.influence_approval_required', {
             toolCallId: toolCall.id,
             approvalId: approval.id,
             actor,
@@ -771,7 +784,7 @@ export class ActionProxyService {
             data: minimizedInfluenceAudit(contentInfluence!.evidence),
           });
         }
-        await this.audit('approval.created', {
+        await auditSubmission('approval.created', {
           toolCallId: toolCall.id,
           approvalId: approval.id,
           actor,
@@ -808,7 +821,7 @@ export class ActionProxyService {
       return { toolCall, approval };
     }
 
-    await this.audit('policy.allow', {
+    await auditSubmission('policy.allow', {
       toolCallId: toolCall.id,
       actor,
       auth: options.auth,
@@ -829,7 +842,7 @@ export class ActionProxyService {
       decisionKind: 'policy_allow',
       input: effectiveRequest.input,
       toolCall,
-    });
+    }).catch(submissionFailed);
     toolCall = actionEnvelope.executionMode === 'external_grant'
       ? await this.authorizeExternalExecution(
           toolCall,
@@ -951,6 +964,11 @@ export class ActionProxyService {
   }
 
   async listToolCalls(filters: ListToolCallsFilters = {}, auth?: AuthContext): Promise<ToolCallRecord[]> {
+    // Expire before applying status and limit so expired rows cannot occupy
+    // the front of a pending page or be missing from the rejected page.
+    if (!filters.status || filters.status === 'pending_approval' || filters.status === 'rejected') {
+      await this.expirePendingApprovals(auth, filters.workspaceId, this.now().toISOString());
+    }
     return this.deps.store.listToolCalls({
       ...filters,
       workspaceId: auth?.workspaceId ?? filters.workspaceId,
@@ -968,11 +986,17 @@ export class ActionProxyService {
   }
 
   async listPendingApprovals(auth?: AuthContext): Promise<ApprovalRecord[]> {
-    const approvals = (await this.deps.store.listPendingApprovals()).filter(
-      (approval) => !auth || (approval.workspaceId ?? 'default') === auth.workspaceId,
+    return this.expirePendingApprovals(auth);
+  }
+
+  private async expirePendingApprovals(auth?: AuthContext, workspaceId?: string, expiresThrough?: string): Promise<ApprovalRecord[]> {
+    const workspace = auth?.workspaceId ?? workspaceId;
+    const approvals = (await this.deps.store.listPendingApprovals(expiresThrough)).filter(
+      (approval) => !workspace || (approval.workspaceId ?? 'default') === workspace,
     );
     const current = await Promise.all(
       approvals.map(async (approval) => {
+        if (!approval.authorization || !approvalAuthorizationExpired(approval.authorization, this.now())) return approval;
         const toolCall = await this.deps.store.getToolCall(approval.toolCallId);
         return toolCall ? this.expireApprovalIfNeeded(approval, toolCall, auth) : approval;
       }),
@@ -2287,11 +2311,7 @@ export class ActionProxyService {
     }
     const updatedApproval = transition.approval!;
 
-    const updatedToolCall: ToolCallRecord = {
-      ...toolCall,
-      status: 'rejected',
-      updatedAt: now,
-    };
+    let updatedToolCall = toolCall;
 
     const resolution: ApprovalResolutionContext = {
       actor,
@@ -2301,7 +2321,7 @@ export class ActionProxyService {
       source,
     };
     try {
-      await this.deps.store.updateToolCall(updatedToolCall);
+      updatedToolCall = await this.terminalizeToolCall(toolCall, now);
       await this.audit('approval.rejected', {
         toolCallId: toolCall.id,
         approvalId: approval.id,
@@ -2539,7 +2559,12 @@ export class ActionProxyService {
 
   private async terminalizeToolCall(toolCall: ToolCallRecord, updatedAt: string): Promise<ToolCallRecord> {
     if (toolCall.status !== 'pending_approval') return toolCall;
-    const updated: ToolCallRecord = { ...toolCall, status: 'rejected', updatedAt };
+    // Community stores close both rows together. Keep the old write path
+    // only for adapters that still return a pending call after finalization.
+    const current = await this.deps.store.getToolCall(toolCall.id);
+    if (!current) throw new NotFoundError(`Tool call not found: ${toolCall.id}`);
+    if (current.status !== 'pending_approval') return current;
+    const updated: ToolCallRecord = { ...current, status: 'rejected', updatedAt };
     await this.deps.store.updateToolCall(updated);
     return updated;
   }
@@ -2737,13 +2762,17 @@ export class ActionProxyService {
     // promise is still awaited below; this only prevents a fast rejection from becoming an
     // unhandled rejection during the evidence write.
     void execution.catch(() => undefined);
+    // Dispatch cannot be undone. Finish recording the actual outcome even if
+    // the audit sink fails, then surface the first audit failure to the caller.
+    let auditFailure: { error: unknown } | undefined;
+    const rememberFailure = (error: unknown) => { auditFailure ??= { error }; };
     await this.auditExecutionAttempt(
       'execution.attempt_dispatched',
       dispatched,
       actor,
       auth,
       executionAuthorizationProjection,
-    );
+    ).catch(rememberFailure);
 
     let result: unknown;
     try {
@@ -2754,12 +2783,14 @@ export class ActionProxyService {
         errorClass: error instanceof Error ? error.name : 'unknown_execution_error',
         errorCode: 'executor_threw_after_dispatch',
         errorMessage: message,
-      });
-      return this.failToolCall(baseToolCall, input, actor, message, auth, receipt);
+      }, rememberFailure);
+      const failed = await this.failToolCall(baseToolCall, input, actor, message, auth, receipt);
+      if (auditFailure) throw auditFailure.error;
+      return failed;
     }
 
     const normalizedResult = isJsonObject(result) ? result : { value: result };
-    await this.completeExecutionAttempt(dispatched, 'succeeded', actor, auth, { result: normalizedResult });
+    await this.completeExecutionAttempt(dispatched, 'succeeded', actor, auth, { result: normalizedResult }, rememberFailure);
 
     const remediation = remediationFromToolResult(result);
     const exposureRequired = requiresContentExposureBeforeRelease(baseToolCall);
@@ -2809,6 +2840,7 @@ export class ActionProxyService {
       },
     });
     this.telemetry('tool_call.executed', telemetryForToolCall(updated, { status: updated.status }));
+    if (auditFailure) throw auditFailure.error;
     return updated;
   }
 
@@ -2857,7 +2889,20 @@ export class ActionProxyService {
     if (reservation.outcome !== 'reserved' || !reservation.attempt) {
       throw new ConflictError(`Execution attempt could not be reserved: ${reservation.outcome}`);
     }
-    await this.auditExecutionAttempt('execution.attempt_reserved', reservation.attempt, actor, auth);
+    try {
+      await this.auditExecutionAttempt('execution.attempt_reserved', reservation.attempt, actor, auth);
+    } catch (error) {
+      // No executor has been entered and only this reservation can dispatch.
+      const message = 'Execution stopped before dispatch because reservation evidence could not be recorded.';
+      try {
+        await this.completeExecutionAttempt(reservation.attempt, 'failed_before_dispatch', actor, auth, {
+          errorClass: 'audit', errorCode: 'reservation_audit_failed', errorMessage: message,
+        });
+      } finally {
+        await this.failToolCall(toolCall, toolCall.input, actor, message, auth, receipt);
+      }
+      throw error;
+    }
     return reservation.attempt;
   }
 
@@ -2981,6 +3026,7 @@ export class ActionProxyService {
       errorMessage?: string;
       result?: JsonObject;
     } = {},
+    onAuditFailure?: (error: unknown) => void,
   ): Promise<ExecutionAttemptRecordV1> {
     const outcome = executionAttemptOutcome(status, {
       ...input,
@@ -2992,7 +3038,7 @@ export class ActionProxyService {
       status,
       outcome,
     );
-    await this.auditExecutionAttempt('execution.attempt_completed', completed, actor, auth);
+    await this.auditExecutionAttempt('execution.attempt_completed', completed, actor, auth).catch(onAuditFailure);
     return completed;
   }
 
@@ -3113,11 +3159,13 @@ export class ActionProxyService {
     let attempt = await this.reserveExecutionAttempt(baseToolCall, 'external_grant', actor, auth, receipt, approval);
     let grant: unknown;
     try {
-      grant = await this.deps.executionGrants?.createGrant({ actor, auth, receipt, toolCall: baseToolCall, ttlSeconds });
+      grant = await this.deps.executionGrants?.createGrant({
+        actor, auth, authorizationExpiresAt: approval?.authorization?.expiresAt, receipt, toolCall: baseToolCall, ttlSeconds,
+      });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = 'The gateway could not issue an execution grant. No external dispatch occurred.';
       await this.completeExecutionAttempt(attempt, 'failed_before_dispatch', actor, auth, {
-        errorClass: error instanceof Error ? error.name : 'execution_grant_error',
+        errorClass: 'execution_grant_error',
         errorCode: 'execution_grant_creation_failed',
         errorMessage: message,
       });
@@ -3391,7 +3439,8 @@ export class ActionProxyService {
       throw new ConflictError('The active policy changed after submission. Resubmit the action for a new decision.');
     }
 
-    const originalBaseEvaluation = this.evaluatePolicy(toolCall.toolName, policyContextFromToolCall(toolCall));
+    const originalTrace = this.evaluatePolicyProvider(toolCall.toolName, policyContextFromToolCall(toolCall)).trace;
+    const originalBaseEvaluation = originalTrace.evaluation;
     if (hashJson(toolCall.resultSource ?? null) !== hashJson(frozenResultSource(originalBaseEvaluation.rule, this.deps.policy) ?? null)) {
       throw new ConflictError('The frozen result-source classification changed before approval. Resubmit the action.');
     }
@@ -3404,7 +3453,7 @@ export class ActionProxyService {
     if (bindingFailure) throw new ConflictError(bindingFailure);
     const originalEvaluation = effectivePolicyEvaluation(originalBaseEvaluation, originalInfluence?.evidence);
 
-    const approvedBaseEvaluation = this.evaluatePolicy(
+    const approvedTrace = this.evaluatePolicyProvider(
       toolCall.toolName,
       policyContextFromToolCall({
         ...toolCall,
@@ -3413,7 +3462,8 @@ export class ActionProxyService {
         input: approvedInput,
         inputHash: approvedEnvelope.inputHash,
       }),
-    );
+    ).trace;
+    const approvedBaseEvaluation = approvedTrace.evaluation;
     if (hashJson(toolCall.resultSource ?? null) !== hashJson(frozenResultSource(approvedBaseEvaluation.rule, this.deps.policy) ?? null)) {
       throw new ConflictError('The approved input selects a different result-source classification. Resubmit the action.');
     }
@@ -3438,7 +3488,7 @@ export class ActionProxyService {
     }
     if (
       approvedEvaluation.decision === 'require_approval' &&
-      approvedEvaluation.matchedRule !== originalEvaluation.matchedRule
+      (approvedTrace.matchType !== originalTrace.matchType || approvedEvaluation.matchedRule !== originalEvaluation.matchedRule)
     ) {
       throw new ConflictError('The approved input requires a different approval policy route. Resubmit the action.');
     }
@@ -3605,6 +3655,9 @@ export class ActionProxyService {
         ? undefined
         : approvalNotificationRecipientsFor(approval, resolved);
       if (recipients !== undefined && recipients.length === 0) {
+        // A console-only deployment never requested a notification.
+        if (!rule?.notify?.channels?.length && this.deps.approvalNotifier.hasDefaultChannel &&
+            !await this.deps.approvalNotifier.hasDefaultChannel()) return [];
         return [
           await this.recordApprovalDelivery(
             toolCall,
@@ -4052,7 +4105,7 @@ export class ActionProxyService {
   }
 
   private currentPolicyVersionHash(): string {
-    return hashJson(this.deps.policy);
+    return hashPolicy(this.deps.policy);
   }
 
   private currentPolicyVersionId(policyVersionHash = this.currentPolicyVersionHash()): string {

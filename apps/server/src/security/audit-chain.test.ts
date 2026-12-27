@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AuditEvent } from '../models';
 import type { AuditListFilters, AuditListLimit, AuditStore } from '../storage/audit-store';
 import { JsonlAuditStore } from '../storage/jsonl-audit-store';
@@ -33,6 +33,45 @@ describe('ChainedAuditStore', () => {
     await second.append(event);
 
     await expect(second.list('all')).resolves.toEqual([event]);
+  });
+
+  it('does not duplicate a committed row if reading cache metadata fails', async () => {
+    const store = new ChainedAuditStore(new JsonlAuditStore(fs.mkdtempSync(path.join(os.tmpdir(), 'ap-cache-'))));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementationOnce(() => { throw new Error('Interrupted stat'); });
+    try {
+      await store.append(auditEvent(1));
+    } finally {
+      stat.mockRestore();
+    }
+    await store.append(auditEvent(1));
+    expect(await verifyAuditStore(store)).toMatchObject({ valid: true, checked: 1 });
+  });
+
+  it('resumes a complete JSONL row missing only its final newline, without rewriting it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-audit-newline-'));
+    const file = path.join(dir, 'audit.jsonl');
+    await new ChainedAuditStore(new JsonlAuditStore(dir)).append(auditEvent(1));
+    const first = fs.readFileSync(file, 'utf8').trimEnd();
+    fs.writeFileSync(file, first);
+    const restarted = new ChainedAuditStore(new JsonlAuditStore(dir));
+    await restarted.append(auditEvent(2));
+    expect(fs.readFileSync(file, 'utf8').startsWith(first + '\n')).toBe(true);
+    expect(await verifyAuditStore(restarted)).toMatchObject({ valid: true, checked: 2 });
+  });
+
+  it('does not cache over an incomplete row or report a missing audit file as a valid empty chain', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'actionproxy-audit-partial-'));
+    const file = path.join(dir, 'audit.jsonl');
+    const store = new ChainedAuditStore(new JsonlAuditStore(dir));
+    await store.append(auditEvent(1));
+    fs.appendFileSync(file, '{"id":"interrupted');
+    const partial = fs.readFileSync(file);
+    await expect(store.append(auditEvent(2))).rejects.toThrow();
+    expect(fs.readFileSync(file)).toEqual(partial);
+    fs.renameSync(file, file + '.backup');
+    await expect(verifyAuditStore(store)).rejects.toThrow();
+    await expect(store.append(auditEvent(3))).rejects.toThrow();
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it('verifies the boundary of a bounded tail against its actual predecessor', async () => {

@@ -2,6 +2,41 @@
 
 All notable public changes to ActionProxy are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0
+
+### Upgrade notes
+
+- Use Node.js 24.23.0 or a later 24.x release. Before a self-hosted upgrade,
+  check the [authentication migration guide](docs/security/PQC_MIGRATION.md)
+  and provision a MAC keyring for nonlocal production deployments.
+- Review [custom storage requirements](docs/ARCHITECTURE.md#storage-adapter-compatibility)
+  and [policy compatibility](docs/POLICY_SPEC.md). Reconcile pending work
+  before resubmitting calls under changed policy rules.
+
+### Added
+
+- Follow the guided approval in the console through to an
+  [actual local file write](examples/external-runner/approved-file/).
+- Configure authentication profiles and verify readiness using the
+  [security guides](docs/SECURITY_MODEL.md).
+- Accept newline-delimited stdio messages alongside legacy framed MCP input.
+
+### Changed
+
+- Recheck edited arguments, policy identity and authorization deadlines at
+  execution. Invalid conditions and ambiguous JSON now fail validation.
+- Close rejected, cancelled and expired calls atomically. Retain known
+  outcomes when a local dispatch audit append fails.
+- Validate runner acknowledgements and retain recovery details on uncertain
+  outcomes. The SDK and MCP changes apply to source builds.
+- Apply current redaction rules to related evidence. Show additional
+  arguments and external effects before review, and scope audit downloads
+  to an exact tool call when selected.
+- Validate the request budget and window at startup. Both rate limit
+  settings require positive safe integers.
+- Preserve demo policy edits in the Compose volume. Policy writes replace
+  the YAML atomically and require write access to its directory.
+
 ## 0.1.1
 
 ### Added

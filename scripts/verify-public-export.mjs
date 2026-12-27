@@ -23,7 +23,7 @@ const checkoutMode = process.argv.includes("--checkout");
 const jsonOutput = process.argv.includes("--json");
 const bootstrapMode = process.argv.includes("--bootstrap");
 const approvedRepository = "https://github.com/ActionProxy/actionproxy";
-const approvedReleaseTag = "v0.1.1";
+const approvedReleaseTag = "v0.2.0";
 const verificationReportSchemaVersion = "actionproxy.public-verification.v2";
 const failures = [];
 let verifiedManifest;
@@ -686,7 +686,7 @@ const reviewedRegistryNarrativeInventory = [
   ],
   [
     "docs/ADOPTING.md",
-    "f5503a765122f87046b5fd96c60dc80fac6a2db6c7bbf68bf26a6b65b8f85171",
+    "1ac2e7527e007ed2ba7d5b700a5773b3157321c853b2f5c2f9dd187e1a42ff18",
     1,
   ],
   [
@@ -761,7 +761,7 @@ const reviewedRegistryNarrativeInventory = [
   ],
   [
     "packages/sdk-js/README.md",
-    "97f5b3388f78384536f33cf6ad20f099fe42fb2106f2a14bdd50ca8c0e389af3",
+    "f1c98379c70608443b2edcf87f08e38d4d36bb47ade358bb88eac20d557b7f3c",
     1,
   ],
 ];
@@ -2657,7 +2657,8 @@ async function verifyDocumentation() {
 
 async function verifyPublishedNpmNarratives({ adoptionGuide, readme }) {
   if (!verifiedManifest) return;
-  const exactVersion = verifiedManifest.releaseTag.slice(1);
+  // Source versions may advance before either registry package is published.
+  const exactVersion = "0.1.1";
   const exactSpecs = new Map(
     approvedPublishedNpmPackages.map((packageName) => [
       packageName,

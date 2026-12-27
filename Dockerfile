@@ -52,4 +52,11 @@ VOLUME ["/data"]
 EXPOSE 8787
 
 USER node
-CMD ["node", "apps/server/dist/index.js"]
+# Preserve an operator-supplied path. Only the unauthenticated local demo
+# gets a writable copy of the bundled policy in its existing data volume.
+CMD ["sh", "-ec", "if [ \"$ACTIONPROXY_DEPLOYMENT_MODE\" = local ] && [ \"$ACTIONPROXY_AUTH_MODE\" = none ] && \
+    [ \"$ACTIONPROXY_LOCAL_EXECUTION\" = mock ] && [ \"$ACTIONPROXY_POLICY_PATH\" = apps/server/src/policies/default.policy.yaml ]; then \
+      target=\"$ACTIONPROXY_DATA_DIR/demo.policy.yaml\"; \
+      if [ ! -e \"$target\" ]; then cp -n \"$ACTIONPROXY_POLICY_PATH\" \"$target\"; fi; \
+      export ACTIONPROXY_POLICY_PATH=\"$target\"; \
+    fi; exec node apps/server/dist/index.js"]

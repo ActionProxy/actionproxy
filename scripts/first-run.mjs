@@ -10,7 +10,7 @@ import { ReadStream as TtyReadStream } from "node:tty";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
-export const FIRST_RUN_VERSION = "0.1.1";
+export const FIRST_RUN_VERSION = "0.2.0";
 export const STATE_VERSION = "actionproxy.first-run-state.v1";
 export const PROFILE_MARKER_VERSION = "actionproxy.chatgpt-tunnel-profile.v3";
 export const STATUS_SCHEMA_VERSION = "actionproxy.quickstart.v1";
@@ -510,7 +510,7 @@ function integrationPackageSource(mode, packageVersion) {
     availability: "local_source_tarball_selected",
     kind: "local_tarball",
     packageName,
-    registryInstallAvailable: true,
+    registryInstallAvailable: false,
     version: packageVersion,
   };
 }
@@ -782,7 +782,7 @@ function integrationReadme(mode, proofChecklist, packageSource) {
         "npm install",
         "```",
         "",
-        `The same version number is available from npm. This starter installs the local \`${packageSource.archive}\` archive from the reviewed checkout and does not probe the registry.`,
+        `This starter installs the local \`${packageSource.archive}\` archive from the reviewed checkout and does not probe the registry.`,
       ]
     : ["This HTTP starter has no runtime package dependency."];
   const modeInstructions = {
@@ -952,7 +952,7 @@ function mcpDemoServerSource() {
     "  const request = JSON.parse(line);",
     "  if (request.method?.startsWith('notifications/')) continue;",
     "  if (request.method === 'initialize') {",
-    "    send({ id: request.id, jsonrpc: '2.0', result: { capabilities: { tools: {} }, protocolVersion: '2025-06-18', serverInfo: { name: 'actionproxy-safe-starter', version: '0.1.1' } } });",
+    "    send({ id: request.id, jsonrpc: '2.0', result: { capabilities: { tools: {} }, protocolVersion: '2025-06-18', serverInfo: { name: 'actionproxy-safe-starter', version: '0.2.0' } } });",
     "  } else if (request.method === 'tools/list') {",
     "    send({ id: request.id, jsonrpc: '2.0', result: { tools } });",
     "  } else if (request.method === 'tools/call') {",

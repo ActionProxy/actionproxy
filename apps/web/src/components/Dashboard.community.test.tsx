@@ -20,6 +20,62 @@ afterEach(() => {
 });
 
 describe("fixed Community dashboard", () => {
+  it("matches the audit export scope even when another call references the selected ID", () => {
+    window.location.hash = "#/audit";
+    const selected = auditEvent("one", "approval.approved", "call-abc");
+    const related = auditEvent("two", "approval.rejected", "call-def");
+    related.data = { parentCall: "call-abc" };
+    render(
+      <Dashboard
+        data={{ ...data, auditEvents: [selected, related] }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Audit search" }), {
+      target: { value: "call-abc" },
+    });
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.queryByText("call-def")).toBeNull();
+  });
+
+  it("shows only known gateway state while a deep-linked review loads", async () => {
+    const record = emailApprovalRecord();
+    vi.stubGlobal("fetch", async () =>
+      jsonResponse(emailApprovalReview(record, "fresh")),
+    );
+    window.location.hash = "#/approvals/approval_email";
+    const { rerender } = render(
+      <Dashboard
+        data={{ ...data, health: null, policy: null }}
+        loading
+        snapshotState="loading"
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("customer@example.com")).toBeVisible();
+    const header = screen.getByRole("banner");
+    expect(header).toHaveTextContent("Checking gateway");
+    expect(header).not.toHaveTextContent(/unavailable|offline|0 pending/i);
+    rerender(
+      <Dashboard
+        data={emailApprovalDashboardData()}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(header).toHaveTextContent("1 pending");
+    expect(within(header).getAllByText(/server online/i)).toHaveLength(1);
+    rerender(
+      <Dashboard
+        data={{ ...data, restrictedSections: ["approvals"] }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(header).not.toHaveTextContent("0 pending");
+  });
+
   it("connects the demo to an actionable real-file recipe and existing adapters", () => {
     window.location.hash = "#/connect";
     render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
@@ -561,7 +617,7 @@ describe("fixed Community dashboard", () => {
       "actionproxy.agentDemoRuns.v1",
       JSON.stringify(Object.fromEntries(ids)),
     );
-    window.location.hash = "#/demo";
+    window.location.hash = "#/demo?journey=local&guided=1";
     const verify = vi.fn(async () =>
       jsonResponse({ valid: true, checked: 8, errors: [] }),
     );
@@ -597,7 +653,9 @@ describe("fixed Community dashboard", () => {
     );
     expect(verify).not.toHaveBeenCalled();
     rerender(show(evidence));
-    await screen.findByText("Quickstart complete: audit chain verified");
+    expect(
+      await screen.findByText("Quickstart complete: audit chain verified"),
+    ).toHaveFocus();
     await user.click(screen.getByRole("link", { name: "Inspect evidence" }));
     await screen.findByRole("heading", { name: "Audit log" });
     await user.click(screen.getByRole("link", { name: "Quickstart" }));
@@ -779,6 +837,79 @@ describe("fixed Community dashboard", () => {
     expect(document.title).toBe(originalTitle);
   });
 
+  it("keeps other sessions and external grants out of the mock Quickstart", async () => {
+    const sessionId = "current-session-id";
+    const pending = (id: string, mode: "external_grant" | "local_mock") => {
+      const { toolCall, approval } = emailApprovalRecord();
+      toolCall.id = approval.toolCallId = id;
+      approval.id = id + "_approval";
+      toolCall.actionEnvelope = { executionMode: mode };
+      toolCall.metadata.demoQuickstartSessionId = sessionId;
+      return { toolCall, approval };
+    };
+    const external = pending("external", "external_grant");
+    const other = pending("other", "local_mock");
+    other.toolCall.metadata.demoQuickstartSessionId = "other-session-id";
+    const current = pending("current", "local_mock");
+    const review = emailApprovalReview(external, "fresh");
+    review.actionEnvelope.executionMode = "external_grant";
+    vi.stubGlobal("fetch", async (url: string) =>
+      jsonResponse(
+        url.endsWith("/review")
+          ? review
+          : {
+              sessionId,
+              journey: "local",
+              setupStage: "gateway_ready",
+              checks: [],
+            },
+      ),
+    );
+    window.location.hash = "#/demo?journey=local&session=" + sessionId;
+    const show = (...rows: Array<typeof current>) => (
+      <Dashboard
+        data={{
+          ...data,
+          pendingApprovals: rows.map((row) => row.approval),
+          toolCalls: rows.map((row) => row.toolCall),
+        }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />
+    );
+    const { rerender } = render(show(external, other));
+    expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
+    rerender(show(external, other, current));
+    expect(
+      screen.getByRole("link", { name: "Review approval" }),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining("#/approvals/current_approval?"),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("link", { name: /^Approvals/ }));
+    await user.click(await screen.findByText("external", { selector: "code" }));
+    expect(await screen.findByText("External execution grant.")).toBeVisible();
+    const reject = screen.getByRole("button", { name: "Reject" });
+    await user.click(reject);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(reject).toHaveFocus());
+  });
+
+  it("does not report an empty queue when access is restricted", () => {
+    window.location.hash = "#/approvals";
+    render(
+      <Dashboard
+        data={{ ...data, restrictedSections: ["approvals"] }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("main")).not.toHaveTextContent(
+      /0 pending|No approvals waiting/,
+    );
+  });
+
   it("returns a trusted tunnel approval to its metadata-bound session from another route", () => {
     const sessionId = "423e4567-e89b-42d3-a456-426614174000";
     const approval: ApprovalRecord = {
@@ -924,16 +1055,136 @@ describe("fixed Community dashboard", () => {
     ).toHaveLength(0);
     const reason = screen.getByLabelText("Rejection reason");
     expect(reason).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "Approve exact proposal" }),
+    ).toBeDisabled();
     await user.type(reason, "The message needs another review.");
     await user.click(screen.getByRole("button", { name: "Confirm rejection" }));
 
     expect(
       await screen.findByText("Rejected. Nothing was sent."),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Email waiting for review")).toBeNull();
     expect(screen.getByRole("link", { name: "Return now" })).toHaveAttribute(
       "href",
       "#/demo?journey=local",
     );
+  });
+
+  it.each([
+    ["gmail.send_email", "Email waiting for review"],
+    ["local.write_note", "File waiting for review"],
+    ["tickets.route", "Tool input"],
+  ])(
+    "shows all %s arguments before the decision, preserving redaction",
+    async (tool, heading) => {
+      const record = emailApprovalRecord();
+      record.toolCall.toolName = tool;
+      record.approval.originalInput = {
+        to: ["support@example.test", "review@example.test"],
+        bcc: "audit@example.test",
+        delivery: { priority: 0, token: "hidden-canary" },
+      };
+      record.toolCall.input = record.approval.originalInput;
+      vi.stubGlobal("fetch", async () =>
+        jsonResponse(emailApprovalReview(record, "fresh")),
+      );
+      window.location.hash = "#/approvals/approval_email";
+      render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
+
+      const preview = await screen.findByRole("region", { name: heading });
+      expect(preview).toBeVisible();
+      expect(preview).toHaveTextContent("review@example.test");
+      if (tool === "gmail.send_email") {
+        expect(
+          within(preview).getByText("Bcc").parentElement,
+        ).toHaveTextContent("audit@example.test");
+      } else {
+        expect(preview).toHaveTextContent('"bcc": "audit@example.test"');
+      }
+      expect(preview).toHaveTextContent('"priority": 0');
+      expect(preview).toHaveTextContent("[REDACTED]");
+      expect(document.body).not.toHaveTextContent("hidden-canary");
+      expect(screen.getByText(/Some values are hidden/)).toBeVisible();
+      expect(
+        screen.getByText(record.toolCall.id, { selector: "code" }),
+      ).toBeVisible();
+    },
+  );
+
+  it("lists email copies as recipients and retains unusual values as JSON", async () => {
+    const record = emailApprovalRecord();
+    vi.stubGlobal("fetch", async () =>
+      jsonResponse(emailApprovalReview(record, "fresh")),
+    );
+    window.location.hash = "#/approvals/approval_email";
+    render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("Edit input JSON"));
+    const editor = screen.getByLabelText("Approved input JSON");
+    const change = (cc: unknown) =>
+      fireEvent.change(editor, {
+        target: {
+          value: JSON.stringify({
+            cc,
+            bcc: ["a@example.test", "b@example.test"],
+          }),
+        },
+      });
+    change("copy@example.test");
+    expect(screen.getByText("Cc").parentElement).toHaveTextContent(
+      "copy@example.test",
+    );
+    expect(screen.getByText("Bcc").parentElement).toHaveTextContent(
+      "b@example.test",
+    );
+    expect(screen.queryByText("Additional input")).toBeNull();
+    change(["copy@example.test", { address: "other@example.test" }]);
+    const preview = screen.getByRole("region", {
+      name: "Email waiting for review",
+    });
+    expect(within(preview).getByText("Additional input")).toBeVisible();
+    expect(preview).toHaveTextContent('"address": "other@example.test"');
+  });
+
+  it("never previews or offers to approve the original while an edit is invalid", async () => {
+    const record = emailApprovalRecord();
+    vi.stubGlobal("fetch", async () =>
+      jsonResponse(emailApprovalReview(record, "fresh")),
+    );
+    window.location.hash = "#/approvals/approval_email";
+    render(<Dashboard data={data} loading={false} onRefresh={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByText("Technical details and integrity evidence"),
+    );
+    const editor = screen.getByLabelText("Approved input JSON");
+    fireEvent.change(editor, { target: { value: '{"to":' } });
+    expect(editor).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Input JSON is invalid.",
+    );
+    expect(screen.queryByText("customer@example.com")).toBeNull();
+    expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    for (const value of ['{"amount":[1e999]}', '{"id":9007199254740993}', '{"amount":1e-999}']) {
+      fireEvent.change(editor, { target: { value } });
+      expect(screen.getByRole("alert")).toHaveTextContent("out of range");
+      expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();
+    }
+    fireEvent.change(editor, {
+      target: { value: '{"message": "a:b", "to":"a","\\u0074o":"b"}' },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("duplicate");
+    expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "Restore original input" }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("customer@example.com")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Approve exact proposal" }),
+    ).toBeEnabled();
   });
 
   it("isolates drafts and review hashes when the banner opens a second pending approval", async () => {

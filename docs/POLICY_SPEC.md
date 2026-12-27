@@ -56,9 +56,10 @@ tools:
     reason: "Customer deletion is blocked."
 ```
 
-`default` is mandatory. A rule must contain `approval`; every other field is
-optional. Unknown top-level, rule, and legacy extension fields are ignored in
-v1 for compatibility; `resultSource` and `influence` reject unknown fields.
+`default` is mandatory and unconditional. Each rule must contain `approval`.
+The v1 parser ignores unknown top-level, rule and legacy extension fields for
+compatibility. It rejects unknown fields inside `conditions`, `resultSource`
+and `influence`. The tool rule name `__proto__` is reserved.
 
 ## Decisions
 
@@ -73,27 +74,52 @@ The bundled policy deliberately requires approval for unknown tools and denies
 
 ## Matching
 
-Rules match an exact tool name first, then a terminal wildcard such as
-`salesforce.*`, then `default`. The selected source appears in the decision
-trace. A wildcard is a simple namespace prefix, not a regular expression.
+Rules match an exact tool name first, then terminal wildcards in **file
+order**, then `default`. A wildcard such as `salesforce.*` matches a namespace
+prefix. Put `salesforce.contacts.*` before `salesforce.*` if the narrower rule
+should take precedence. Inspect the decision trace to confirm which rule won.
 
-A rule may add typed `conditions`. All conditions on the selected rule must
-match or evaluation falls through to the wildcard/default path. Community
-request adapters derive trusted condition context from the canonical action
-request; ordinary metadata cannot make a value authoritative.
+A tool or wildcard rule may add typed `conditions`. All must match. An absent
+value or a failed comparison skips that rule and continues to the next match.
+Keep the fallback restrictive. For example, this policy queues USD refunds up
+to 50 for review and blocks every other request.
+
+```yaml
+version: 1
+default: { approval: deny }
+tools:
+  payments.refund:
+    approval: required
+    conditions:
+      amount: { gt: 0, lte: 50 }
+      currency: USD
+```
+
+The gateway checks edited arguments again. Changing a proposed refund from
+10 to 51 or removing its currency prevents approval under this policy.
+Use `POST /v1/policy/simulate` to test the boundary with your own inputs.
 
 Useful Community condition keys are:
 
 - `actionId`: exact tool name;
-- `operationKind`: `read`, `write`, `external_send`, `financial`, or `delete`;
+- `operationKind`: `read`, `write`, `external_send`, `financial`, `custom`, or `delete`;
 - `customerVisible`: boolean when an adapter has a trusted mapping;
 - `recipientDomain`: `internal` or `external`;
 - `amount`: a number or `{ gt, gte, lt, lte, eq }` threshold;
 - `currency`: exact currency string;
 - `risk`: server-derived risk context when available.
 
-If an adapter cannot derive a trusted value, the value is absent and that
-conditional rule does not match. See `canonical-action-request-v1.md`.
+String conditions accept one exact value or a nonempty list of alternatives.
+The aliases `operation`, `amountThreshold` and `riskKind` remain supported.
+The HTTP adapter derives amount from the first finite JSON number in
+`input.amount` or `input.amountCents`, without unit conversion. Send only
+one field and choose thresholds in the same units. Quoted decimal bounds are
+accepted in the policy. Strings in the request cannot supply numeric amounts.
+
+HTTP treats a supplied recipient as external. It leaves `operationKind`,
+`customerVisible`, `approverGroup` and `risk` absent without a trusted mapping.
+Caller metadata cannot fill these fields. See the
+[canonical request contract](canonical-action-request-v1.md).
 
 ## Approval routing
 
@@ -163,14 +189,20 @@ credential custody to it.
 redaction:
   fields:
     - input.body
-    - originalInput.body
-  replacement: "[redacted]"
+    - result.customerEmail
 ```
 
-API and UI reads always mask common secret-shaped keys and may additionally
-mask configured field paths. Redaction is a presentation control. Original
-inputs, edited inputs, results, and audit payloads remain in storage and must be
-protected as sensitive data.
+Place `redaction` under a rule. The gateway combines field paths across all
+rules and masks matching fields with `[REDACTED]`. Saving a policy updates
+read-time masking for existing records immediately. `input.body` covers
+original and edited arguments, including their copies in audit events.
+`result.customerEmail` covers both the receipt outcome and the external
+execution result on the tool call. The audit-scoped receipt endpoint still
+returns the authorization signature.
+
+Avoid masking fields the executor needs to reconstruct an edited call. Check
+the exact input before dispatch. This presentation control cannot remove data
+from free text or stored payloads. Protect the underlying storage and exports.
 
 ## Result sources
 
@@ -282,6 +314,12 @@ YAML rule. Suggestions are advisory and cannot bypass policy validation.
 ## Versioning and changes
 
 The policy `version` participates in decision evidence and authorization
-revalidation. Operators should review and commit policy changes like code. A
-change can invalidate a pending approval or grant; ActionProxy fails closed
-rather than executing with stale authority.
+revalidation. Review and commit policy changes like code. A change can
+invalidate a pending approval or grant.
+
+**Upgrading from earlier builds.** Remove unsupported condition keys, invalid
+amount bounds and nonempty conditions on `default` before loading the policy.
+When wildcards overlap, the policy hash now includes their order. Outstanding
+approvals and grants for those policies require fresh submissions after the
+upgrade. Reconcile any previous downstream activity first. Policies with
+disjoint wildcards retain their existing hashes.

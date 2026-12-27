@@ -362,11 +362,12 @@ export function assertNoDuplicateJsonKeys(json: string): void {
     while (/\s/u.test(json[index] ?? '')) index += 1;
   }
 
-  function value(path: string): void {
+  function value(path: string, depth = 0): void {
+    if (depth > 64) throw new CanonicalizationError('JSON nesting exceeds 64 levels.');
     whitespace();
     const token = json[index];
-    if (token === '{') return object(path);
-    if (token === '[') return array(path);
+    if (token === '{') return object(path, depth);
+    if (token === '[') return array(path, depth);
     if (token === '"') {
       string();
       return;
@@ -375,11 +376,19 @@ export function assertNoDuplicateJsonKeys(json: string): void {
     if (json.startsWith('false', index)) return void (index += 5);
     if (json.startsWith('null', index)) return void (index += 4);
     const number = json.slice(index).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u)?.[0];
-    if (number) return void (index += number.length);
+    if (number) {
+      const parsed = Number(number);
+      if (!Number.isFinite(parsed) || (parsed === 0 && /^-?[0.]*[1-9]/u.test(number)) ||
+          (Number.isInteger(parsed) && !Number.isSafeInteger(parsed))) {
+        throw new CanonicalizationError('JSON number is outside the supported range. Use strings for large identifiers.');
+      }
+      index += number.length;
+      return;
+    }
     throw new CanonicalizationError(`Invalid JSON token at byte ${index}.`);
   }
 
-  function object(path: string): void {
+  function object(path: string, depth: number): void {
     index += 1;
     whitespace();
     const keys = new Set<string>();
@@ -393,7 +402,7 @@ export function assertNoDuplicateJsonKeys(json: string): void {
       whitespace();
       if (json[index] !== ':') throw new CanonicalizationError(`Expected colon at byte ${index}.`);
       index += 1;
-      value(`${path}.${key}`);
+      value(`${path}.${key}`, depth + 1);
       whitespace();
       if (json[index] === '}') return void (index += 1);
       if (json[index] !== ',') throw new CanonicalizationError(`Expected comma at byte ${index}.`);
@@ -402,13 +411,13 @@ export function assertNoDuplicateJsonKeys(json: string): void {
     throw new CanonicalizationError(`Unterminated object at ${path}.`);
   }
 
-  function array(path: string): void {
+  function array(path: string, depth: number): void {
     index += 1;
     whitespace();
     if (json[index] === ']') return void (index += 1);
     let item = 0;
     while (index < json.length) {
-      value(`${path}[${item}]`);
+      value(`${path}[${item}]`, depth + 1);
       item += 1;
       whitespace();
       if (json[index] === ']') return void (index += 1);
@@ -425,7 +434,11 @@ export function assertNoDuplicateJsonKeys(json: string): void {
       const token = json[index];
       if (token === '"') {
         index += 1;
-        return JSON.parse(json.slice(start, index)) as string;
+        const decoded = JSON.parse(json.slice(start, index)) as string;
+        if (/[\u0000\ud800-\udfff]/u.test(decoded)) {
+          throw new CanonicalizationError('JSON strings cannot contain NUL or unpaired surrogates.');
+        }
+        return decoded;
       }
       if (token === '\\') {
         index += 2;

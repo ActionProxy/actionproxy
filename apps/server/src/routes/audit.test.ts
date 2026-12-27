@@ -4,6 +4,7 @@ import path from 'node:path';
 import Fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../app';
 import type { AuditEvent } from '../models';
 import { JsonlAuditStore } from '../storage/jsonl-audit-store';
 import { registerAuditRoutes } from './audit';
@@ -16,10 +17,28 @@ afterEach(async () => {
 });
 
 describe('audit routes', () => {
+  it('keeps corrupt audit file contents out of HTTP errors', async () => {
+    const dataDir = tempDir();
+    app = await buildApp({
+      dataDir, host: '127.0.0.1', port: 0, logLevel: 'silent',
+      policyPath: path.resolve('src/policies/default.policy.yaml'),
+    });
+    fs.appendFileSync(path.join(dataDir, 'audit.jsonl'), 'PRIVATE malformed event');
+    for (const url of ['/v1/audit', '/v1/audit/export', '/v1/audit/verify']) {
+      const response = await app.inject({ method: 'GET', url });
+      expect(response.statusCode).toBe(500);
+      expect(response.body).not.toContain('PRIVATE');
+      expect(response.json()).toMatchObject({ error: 'internal_error', requestId: expect.any(String) });
+    }
+  });
+
+
   it.each([
     '/v1/audit?type=policy.deny',
     '/v1/audit?cursor=unknown',
     '/v1/audit?limit=1.5',
+    '/v1/audit?from=0',
+    '/v1/audit/export?to=2026-02-29T00:00:00Z',
     '/v1/audit/export?type=policy.allow',
     '/v1/audit/export?limit=1',
     '/v1/audit/verify?cursor=unknown',
@@ -48,6 +67,17 @@ describe('audit routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json().events).toEqual([expect.objectContaining({ id: 'evt_in_range' })]);
+  });
+
+  it.each(['/v1/audit', '/v1/audit/export'])('normalizes offset and second-precision filters before comparing bounds on %s', async (route) => {
+    const store = new JsonlAuditStore(tempDir());
+    await store.append(auditEvent('match', 'policy.allow', '2026-06-20T09:00:00.000Z'));
+    await store.append(auditEvent('after', 'policy.allow', '2026-06-20T09:00:00.001Z'));
+    app = Fastify({ logger: false });
+    await registerAuditRoutes(app, store);
+    const response = await app.inject(route + '?from=2026-06-20T11:00:00%2B02:00&to=2026-06-20T09:00:00Z');
+    expect(response.statusCode).toBe(200);
+    expect(response.json().events.map((event: AuditEvent) => event.id)).toEqual(['match']);
   });
 
   it('exports all matching audit events without the screen limit', async () => {

@@ -17,6 +17,10 @@ the path before approval, then open the file after the runner reports success.
 The example is included in this checkout. For v0.1.1, use the
 [standalone download](https://actionproxy.com/quickstart/#first-real-tool).
 
+The Compose demo keeps its policy in `/data/demo.policy.yaml`. Review
+[the active policy](TROUBLESHOOTING.md#the-demo-changed-after-a-rebuild)
+if a previous run changed it.
+
 ## Choose the code you will run
 
 ActionProxy is an Apache-2.0 developer preview. The SDK and MCP wrapper 0.1.1
@@ -28,7 +32,7 @@ registry container image. Build the gateway from source in a separate checkout.
 | [Community v0.1.1](https://github.com/ActionProxy/actionproxy/releases/tag/v0.1.1) and its npm packages | 22–24 | The wrapper requires legacy `Content-Length` headers from the host. |
 | This checkout and its [starters](#generate-a-safe-starter) | 24.23.0 or a later 24.x release | The wrapper also accepts newline-delimited messages. The SDK includes [additional recovery details](../packages/sdk-js/README.md#recovery-in-this-source-checkout). |
 
-The source packages still report `0.1.1`. Record the source revision and
+The source packages report `0.2.0`. Record the source revision and
 archive digest when building locally. For registry installs, verify the
 exact name, version, repository, integrity and provenance first. If you
 need both packages, check that both exact records resolve from npm.
@@ -258,7 +262,7 @@ isolation. Regenerate contracts from source when they change.
 To package this checkout directly after a frozen install, run
 
 ```bash
-corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.1.1.tgz
+corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.2.0.tgz
 ```
 
 Test both packed clients in a temporary consumer with
@@ -270,6 +274,14 @@ corepack pnpm --filter @actionproxy/mcp-wrapper exec vitest run src/package-arti
 This checks installed exports, type declarations, SDK outcomes and wrapper
 discovery in isolation. See [test status](OSS_TEST_STATUS.md) for live
 checks that remain open.
+
+## Plan for interrupted requests
+
+Persist the original proposal and idempotency key before submission. Carry
+the gateway call ID into your runner's own log and give the downstream system
+a stable operation ID if it supports one. Exercise a lost response after the
+effect. Your recovery path should [inspect the stored attempt](TROUBLESHOOTING.md#a-request-timed-out-or-the-runner-stopped)
+and reconcile the provider's result without issuing the effect again.
 
 ## Completion contract
 

@@ -1,7 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
 import type { McpServerConfig, McpServerStdioFraming, McpWrapperConfig } from './config';
 
 const DEFAULT_ACTIONPROXY_REQUEST_TIMEOUT_MS = 30_000;
@@ -73,6 +72,8 @@ export interface ActionProxySubmitResponse {
 
 export interface ActionProxyToolCall {
   id: string;
+  toolName?: string;
+  inputHash?: string;
   status: ActionProxySubmitResponse['status'];
   decision?: ActionProxySubmitResponse['decision'];
   input?: JsonObject;
@@ -202,46 +203,56 @@ export class HttpActionProxyGateway implements ActionProxyGateway {
     id: string,
     options: { intervalMs: number; signal?: AbortSignal; timeoutMs: number },
   ): Promise<ActionProxyToolCall> {
-    const startedAt = Date.now();
+    if (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0 || options.timeoutMs > 2_147_483_647) {
+      throw new RangeError('approvalTimeoutMs must be between 0 and 2147483647.');
+    }
+    const deadline = performance.now() + options.timeoutMs;
+    const expired = () => new ApprovalWaitTimeoutError(`Timed out waiting for ActionProxy approval for tool call ${id}.`);
 
     while (true) {
       throwIfAborted(options.signal);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw expired();
       const toolCall = await this.request<ActionProxyToolCall>(`/v1/mcp/tool-calls/${encodeURIComponent(id)}`, {
+        approvalBudget: { remaining, expired },
         signal: options.signal,
       });
+      const waitMs = deadline - performance.now();
+      if (waitMs <= 0) throw expired();
       if (toolCall.status !== 'pending_approval' && toolCall.status !== 'submitted') return toolCall;
-
-      if (Date.now() - startedAt >= options.timeoutMs) {
-        throw new ApprovalWaitTimeoutError(`Timed out waiting for ActionProxy approval for tool call ${id}.`);
-      }
-
-      await delay(options.intervalMs, options.signal);
+      await delay(Math.min(options.intervalMs, waitMs), options.signal);
     }
   }
 
   private async request<T>(
     path: string,
     init: {
+      approvalBudget?: { remaining: number; expired: () => ApprovalWaitTimeoutError };
       body?: unknown;
       idempotencyKey?: string;
       method?: 'GET' | 'POST';
       signal?: AbortSignal;
     } = {},
   ): Promise<T> {
-    const timeoutMs = this.options.requestTimeoutMs ?? DEFAULT_ACTIONPROXY_REQUEST_TIMEOUT_MS;
+    throwIfAborted(init.signal);
+    const requestTimeout = this.options.requestTimeoutMs ?? DEFAULT_ACTIONPROXY_REQUEST_TIMEOUT_MS;
+    const budget = init.approvalBudget;
+    const timeoutMs = Math.min(requestTimeout, budget?.remaining ?? Infinity);
     const controller = new AbortController();
-    let timedOut = false;
-    const abortFromCaller = () => controller.abort(init.signal?.reason);
-    if (init.signal?.aborted) abortFromCaller();
-    else init.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    const abortFromCaller = () => controller.abort(new McpRequestCancelledError('MCP request was cancelled.'));
+    init.signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
+      controller.abort(budget && budget.remaining <= requestTimeout
+        ? budget.expired()
+        : new ActionProxyRequestTimeoutError(`ActionProxy request timed out after ${timeoutMs}ms.`));
     }, timeoutMs);
 
-    let response: Response;
-    try {
-      response = await this.fetchFn(`${this.baseUrl}${path}`, {
+    // A custom transport may ignore abort during fetch or body reads.
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+    });
+    const read = async () => {
+      const response = await this.fetchFn(`${this.baseUrl}${path}`, {
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         headers: {
           'content-type': 'application/json',
@@ -256,26 +267,20 @@ export class HttpActionProxyGateway implements ActionProxyGateway {
           'X-ActionProxy-MCP-Session-Id': this.sessionId,
         },
         method: init.method ?? 'GET',
+        redirect: 'error',
         signal: controller.signal,
       });
-    } catch (error) {
-      clearTimeout(timeout);
-      init.signal?.removeEventListener('abort', abortFromCaller);
-      if (timedOut) throw new ActionProxyRequestTimeoutError(`ActionProxy request timed out after ${timeoutMs}ms.`);
-      if (init.signal?.aborted) throw new McpRequestCancelledError('MCP request was cancelled.');
-      throw error;
-    }
-
-    let text: string;
-    try {
-      text = await readResponseTextBounded(
+      controller.signal.throwIfAborted();
+      const text = await readResponseTextBounded(
         response,
         this.options.maxResponseBytes ?? DEFAULT_MAX_HTTP_RESPONSE_BYTES,
       );
-    } catch (error) {
-      if (timedOut) throw new ActionProxyRequestTimeoutError(`ActionProxy request timed out after ${timeoutMs}ms.`);
-      if (init.signal?.aborted) throw new McpRequestCancelledError('MCP request was cancelled.');
-      throw error;
+      return { response, text };
+    };
+    let response: Response;
+    let text: string;
+    try {
+      ({ response, text } = await Promise.race([read(), aborted]));
     } finally {
       clearTimeout(timeout);
       init.signal?.removeEventListener('abort', abortFromCaller);
@@ -349,6 +354,8 @@ export class ActionProxyMcpWrapper {
     const route = this.routes.get(name);
     if (!route) return errorResult(`Unknown MCP tool: ${name}`);
     throwIfAborted(options.signal);
+    if (!isRecord(args)) throw new Error('MCP tool arguments must be a JSON object.');
+    validateJson(args);
     assertJsonWithinLimit(args, DEFAULT_MAX_FRAME_BYTES, 'MCP tool arguments');
     const idempotencyKey = options.idempotencyKey ?? mcpIdempotencyKey(
       this.directSessionNonce,
@@ -377,10 +384,16 @@ export class ActionProxyMcpWrapper {
       },
       { idempotencyKey, signal: options.signal },
     );
+    if (typeof submitted?.id !== 'string' || !submitted.id.trim() ||
+        submitted.toolCall?.id !== submitted.id || submitted.status !== submitted.toolCall.status ||
+        (submitted.toolCall.toolName !== undefined && submitted.toolCall.toolName !== name)) {
+      return errorResult('ActionProxy returned inconsistent submission details. No downstream call was forwarded.');
+    }
+    const toolCallId = submitted.id;
     let finalToolCall = submitted.toolCall;
-    if (submitted.status === 'pending_approval') {
+    if (submitted.status === 'pending_approval' || submitted.status === 'submitted') {
       try {
-        finalToolCall = await this.actionProxy.waitForToolCall(submitted.id, {
+        finalToolCall = await this.actionProxy.waitForToolCall(toolCallId, {
           intervalMs: this.config.actionproxy.approvalPollIntervalMs ?? 1000,
           signal: options.signal,
           timeoutMs: this.config.actionproxy.approvalTimeoutMs ?? 120_000,
@@ -407,46 +420,66 @@ export class ActionProxyMcpWrapper {
       }
     }
 
-    if (finalToolCall.status !== 'authorized' && finalToolCall.status !== 'executed') {
+    if (finalToolCall?.id !== toolCallId || (finalToolCall.toolName !== undefined && finalToolCall.toolName !== name)) {
+      return errorResult('ActionProxy returned inconsistent authorization details. No downstream call was forwarded.');
+    }
+    if (finalToolCall.status === 'executed') {
+      return errorResult(`ActionProxy tool call ${toolCallId} already executed. No new call was forwarded.`);
+    }
+    if (finalToolCall.status !== 'authorized') {
       return errorResult(formatDeniedResult(finalToolCall));
     }
 
-    const executionInput = finalToolCall.input ?? args;
+    throwIfAborted(options.signal);
+    if (!isRecord(finalToolCall.input)) return errorResult('ActionProxy did not return the authorized arguments.');
+    // Keep approved arguments separate from mutable gateway requests and cached records.
+    const executionInput = structuredClone(finalToolCall.input);
+    validateJson(executionInput);
     const grant = executionGrantFromResult(finalToolCall.result);
     if (!grant) {
       return errorResult('ActionProxy authorized external execution without an execution grant; downstream call was not forwarded.');
     }
 
+    const { inputHash, policyVersionHash = grant.policyVersionHash } = finalToolCall;
+    const consumeInput = { input: finalToolCall.input, policyVersionHash, toolCallId, toolName: name };
+    const confirmed = (response: unknown): response is { grant: JsonObject } => {
+      if (!isRecord(response) || response.ok !== true || !isRecord(response.grant)) return false;
+      const evidence = response.grant;
+      return evidence.id === grant.id && evidence.toolCallId === toolCallId &&
+        evidence.toolName === name && typeof evidence.consumedAt === 'string' && typeof evidence.expiresAt === 'string' &&
+        Date.parse(evidence.consumedAt) < Date.parse(evidence.expiresAt) &&
+        typeof evidence.inputHash === 'string' && evidence.inputHash.length > 0 &&
+        (inputHash === undefined || evidence.inputHash === inputHash) &&
+        (policyVersionHash === undefined || evidence.policyVersionHash === policyVersionHash);
+    };
+    let consumedGrant: JsonObject;
     try {
-      const consumeInput = {
-        input: executionInput,
-        policyVersionHash: finalToolCall.policyVersionHash ?? grant.policyVersionHash,
-        toolCallId: finalToolCall.id,
-        toolName: name,
-      };
-      if (options.signal) {
-        await this.actionProxy.consumeExecutionGrant(grant.id, consumeInput, { signal: options.signal });
-      } else {
-        await this.actionProxy.consumeExecutionGrant(grant.id, consumeInput);
-      }
+      const consumed = options.signal
+        ? await this.actionProxy.consumeExecutionGrant(grant.id, consumeInput, { signal: options.signal })
+        : await this.actionProxy.consumeExecutionGrant(grant.id, consumeInput);
+      if (!confirmed(consumed)) throw new Error('Invalid grant confirmation.');
+      consumedGrant = { ...consumed.grant };
     } catch (error) {
-      const message = errorMessage(error);
-      if (error instanceof ActionProxyRequestTimeoutError || error instanceof McpRequestCancelledError) {
-        try {
-          await this.actionProxy.reportExecutionGrantOutcome(grant.id, {
-            error: message,
-            status: error instanceof ActionProxyRequestTimeoutError ? 'timed_out' : 'unknown_outcome',
-          });
-        } catch {
-          // The grant may not have reached the dispatched state. Never retry consumption or downstream dispatch.
-        }
-      }
-      return errorResult(`ActionProxy execution grant could not be consumed: ${message}`);
+      // A concurrent consumer might have won. We cannot report its outcome.
+      return errorResult(`ActionProxy could not confirm grant ${grant.id} for action ${toolCallId}. No call was forwarded by this request. Reconcile before retrying. ${errorMessage(error)}`);
     }
+
+    const report = async (outcome: Parameters<ActionProxyGateway['reportExecutionGrantOutcome']>[1]) => {
+      const response = await this.actionProxy.reportExecutionGrantOutcome(grant.id, outcome);
+      const call = isRecord(response) ? response.toolCall : undefined;
+      const fields = ['consumedAt', 'expiresAt', 'inputHash', 'policyVersionHash', 'receiptId', 'receiptHash'];
+      if (!confirmed(response) || fields.some((field) => response.grant[field] !== consumedGrant[field]) ||
+          !isRecord(call) || call.id !== toolCallId || call.toolName !== name ||
+          (call.inputHash !== undefined && call.inputHash !== consumedGrant.inputHash) ||
+          (call.policyVersionHash !== undefined && call.policyVersionHash !== consumedGrant.policyVersionHash) ||
+          call.status !== (outcome.status === 'succeeded' ? 'executed' : 'failed') || call.resultWithheld === true) {
+        throw new Error('Invalid outcome confirmation.');
+      }
+    };
 
     if (options.signal?.aborted) {
       try {
-        await this.actionProxy.reportExecutionGrantOutcome(grant.id, {
+        await report({
           error: 'MCP request was cancelled before downstream dispatch.',
           status: 'cancelled',
         });
@@ -469,7 +502,7 @@ export class ActionProxyMcpWrapper {
         ? 'Downstream MCP transport timed out after dispatch.'
         : 'Downstream MCP transport failed after dispatch.';
       try {
-        await this.actionProxy.reportExecutionGrantOutcome(grant.id, { error: recordedError, status });
+        await report({ error: recordedError, status });
       } catch {
         return errorResult(DOWNSTREAM_OUTCOME_REPORTING_FAILURE_MESSAGE);
       }
@@ -481,14 +514,14 @@ export class ActionProxyMcpWrapper {
     const resultDelivery = resultDeliveryForMcpResult(downstreamResult);
     try {
       if (downstreamResult.isError) {
-        await this.actionProxy.reportExecutionGrantOutcome(grant.id, {
+        await report({
           error: textFromMcpResult(downstreamResult) ?? 'Downstream MCP tool returned an error result.',
           result: downstreamResult,
           resultDelivery,
           status: 'failed',
         });
       } else {
-        await this.actionProxy.reportExecutionGrantOutcome(grant.id, {
+        await report({
           result: downstreamResult,
           resultDelivery,
           status: 'succeeded',
@@ -590,7 +623,7 @@ export class StdioMcpClient implements DownstreamMcpClient {
     try {
       await peer.request('initialize', {
         capabilities: {},
-        clientInfo: { name: 'actionproxy-mcp-wrapper', version: '0.1.1' },
+        clientInfo: { name: 'actionproxy-mcp-wrapper', version: '0.2.0' },
         protocolVersion: '2025-06-18',
       }, { timeoutMs: config.requestTimeoutMs ?? DEFAULT_DOWNSTREAM_REQUEST_TIMEOUT_MS });
       peer.notify('notifications/initialized', {});
@@ -667,7 +700,7 @@ export class McpJsonRpcServer {
         return response(message.id, {
           capabilities: { tools: {} },
           protocolVersion: '2025-06-18',
-          serverInfo: { name: 'actionproxy-mcp-wrapper', version: '0.1.1' },
+          serverInfo: { name: 'actionproxy-mcp-wrapper', version: '0.2.0' },
         });
       }
 
@@ -681,9 +714,16 @@ export class McpJsonRpcServer {
 
       if (message.method === 'tools/call') {
         if (message.id === undefined || message.id === null) return undefined;
+        if (message.jsonrpc !== '2.0' || jsonRpcId(message.id) === undefined) {
+          return rpcError(null, -32600, 'Invalid JSON-RPC request.');
+        }
         const params = isRecord(message.params) ? message.params : {};
-        const name = typeof params.name === 'string' ? params.name : '';
-        const args = isRecord(params.arguments) ? params.arguments : {};
+        if (typeof params.name !== 'string' || !params.name.trim() ||
+            (params.arguments !== undefined && !isRecord(params.arguments))) {
+          return rpcError(message.id, -32602, 'tools/call requires a tool name and optional object arguments.');
+        }
+        const name = params.name;
+        const args = params.arguments ?? {};
         const callKey = typedJsonRpcId(message.id);
         const controller = new AbortController();
         const previous = this.activeCalls.get(callKey);
@@ -787,6 +827,50 @@ export interface JsonRpcMessage {
   result?: unknown;
 }
 
+// Count retained object members while validating both wire and programmatic input.
+function validateJson(value: unknown, depth = 0): number {
+  if (depth > 64) throw new Error('MCP JSON nesting exceeds 64 levels.');
+  if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+    throw new Error('MCP JSON number is outside the supported range.');
+  }
+  if (typeof value === 'string' && /[\u0000\ud800-\udfff]/u.test(value)) {
+    throw new Error('MCP JSON strings cannot contain NUL or unpaired surrogates.');
+  }
+  if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) return 0;
+  let members = 0;
+  if (Array.isArray(value)) {
+    for (const item of value) members += validateJson(item, depth + 1);
+  } else if (isRecord(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    for (const [key, item] of Object.entries(value)) {
+      validateJson(key, depth);
+      members += 1 + validateJson(item, depth + 1);
+    }
+  } else {
+    throw new Error('Expected a JSON value.');
+  }
+  return members;
+}
+
+function parseRpcMessage(source: string): JsonRpcMessage {
+  // Each colon outside a string denotes one member. JSON.parse drops earlier
+  // duplicate keys, including equivalent names written with Unicode escapes.
+  let members = 0;
+  let quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    if (quoted && source[i] === '\\') i++;
+    else if (source[i] === '"') quoted = !quoted;
+    else if (!quoted && source[i] === ':') members++;
+  }
+  const message = JSON.parse(source, (_key, value: unknown, context?: { source?: string }) => {
+    if (value === 0 && context?.source && /^-?[0.]*[1-9]/u.test(context.source)) {
+      throw new Error('MCP JSON number underflowed to zero.');
+    }
+    return value;
+  }) as JsonRpcMessage;
+  if (!isRecord(message) || validateJson(message) !== members) throw new Error('Invalid or ambiguous JSON-RPC object.');
+  return message;
+}
+
 export class JsonRpcFramer {
   private buffer = Buffer.alloc(0);
 
@@ -811,7 +895,7 @@ export class JsonRpcFramer {
         throw new McpFrameLimitError(`MCP frame header exceeds ${this.maxHeaderBytes} bytes.`);
       }
 
-      const header = this.buffer.subarray(0, headerEnd).toString('utf8');
+      const header = new TextDecoder('utf-8', { fatal: true }).decode(this.buffer.subarray(0, headerEnd));
       const matches = [...header.matchAll(/^content-length:\s*(\d+)\s*$/gimu)];
       if (matches.length !== 1) throw new Error('Invalid JSON-RPC frame: exactly one Content-Length is required.');
 
@@ -824,8 +908,8 @@ export class JsonRpcFramer {
       const bodyEnd = bodyStart + length;
       if (this.buffer.length < bodyEnd) return messages;
 
-      const body = this.buffer.subarray(bodyStart, bodyEnd).toString('utf8');
-      messages.push(JSON.parse(body) as JsonRpcMessage);
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(this.buffer.subarray(bodyStart, bodyEnd));
+      messages.push(parseRpcMessage(body));
       this.buffer = this.buffer.subarray(bodyEnd);
     }
   }
@@ -838,12 +922,12 @@ export function encodeJsonRpcMessage(message: JsonRpcMessage): string {
 
 export class NewlineJsonRpcFramer {
   private buffer = '';
-  private readonly decoder = new StringDecoder('utf8');
+  private readonly decoder = new TextDecoder('utf-8', { fatal: true });
 
   constructor(private readonly maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {}
 
   push(chunk: Buffer): JsonRpcMessage[] {
-    this.buffer += this.decoder.write(chunk);
+    this.buffer += this.decoder.decode(chunk, { stream: true });
     const messages: JsonRpcMessage[] = [];
 
     while (true) {
@@ -861,7 +945,7 @@ export class NewlineJsonRpcFramer {
         throw new McpFrameLimitError(`MCP newline frame exceeds ${this.maxFrameBytes} bytes.`);
       }
       if (!line.trim()) continue;
-      messages.push(JSON.parse(line) as JsonRpcMessage);
+      messages.push(parseRpcMessage(line));
     }
   }
 }
@@ -1039,7 +1123,7 @@ function textFromMcpResult(result: McpCallResult): string | undefined {
 }
 
 function executionGrantFromResult(result: unknown): { id: string; policyVersionHash?: string } | undefined {
-  if (!isRecord(result) || !isRecord(result.grant) || typeof result.grant.id !== 'string') return undefined;
+  if (!isRecord(result) || !isRecord(result.grant) || typeof result.grant.id !== 'string' || !result.grant.id.trim()) return undefined;
   return {
     id: result.grant.id,
     policyVersionHash: typeof result.grant.policyVersionHash === 'string' ? result.grant.policyVersionHash : undefined,

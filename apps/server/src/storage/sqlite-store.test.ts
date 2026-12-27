@@ -75,6 +75,22 @@ function approverUser(id: string, principalId?: string): ApproverUserRecord {
 }
 
 describeIfSqlite('SqliteStore', () => {
+  it('pages actions and pending approvals across the CLI output limit without dropping timestamp ties', async () => {
+    const database = dbPath();
+    try {
+      const store = new SqliteStore(database);
+      const input = { note: 'x'.repeat(900_000) };
+      const ids = Array.from({ length: 12 }, (_, i) => 'call_' + String(i).padStart(2, '0'));
+      for (const id of ids) {
+        await store.createToolCall(toolCall({ id, input }), approval({ id, toolCallId: id, originalInput: input }));
+      }
+      expect((await store.listToolCalls()).map((call) => call.id)).toEqual([...ids].reverse());
+      expect((await store.listPendingApprovals()).map((pending) => pending.id)).toEqual(ids);
+    } finally {
+      fs.rmSync(path.dirname(database), { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('rolls back the action and idempotency key if approval publication fails', async () => {
     const databasePath = dbPath();
     const store = new SqliteStore(databasePath);

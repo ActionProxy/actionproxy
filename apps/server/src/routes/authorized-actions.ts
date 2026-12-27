@@ -1,16 +1,19 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ActionReceiptRecord, ApprovalRecord, AuthContext, ExecutionGrantRecord, ToolCallRecord } from '../models';
+import { redactToolCallResult, type RedactionOptions } from '../security/redaction';
 import { requireScope } from '../security/scopes';
 import { isModelVisibleResultWithheld, WITHHELD_MODEL_RESULT_MESSAGE } from '../security/result-visibility';
 import type { Store } from '../storage/store';
 import { authContext } from './route-utils';
 
-const authorizedActionStatuses = ['all', 'completed', 'consumed', 'expired', 'failed', 'waiting'] as const;
+const authorizedActionStatuses = ['all', 'completed', 'consumed', 'expired', 'failed', 'stale', 'waiting'] as const;
 type AuthorizedActionFilter = (typeof authorizedActionStatuses)[number];
 type AuthorizedActionStatus = Exclude<AuthorizedActionFilter, 'all'>;
 
 export interface AuthorizedActionRouteOptions {
+  currentPolicyHash?: () => string;
+  redaction?: RedactionOptions;
   /** Edition-owned, server-derived fields. Core summary fields always win on key collisions. */
   projectAuthorizedAction?: (context: {
     approval?: ApprovalRecord;
@@ -32,9 +35,12 @@ export async function registerAuthorizedActionRoutes(
   store: Store,
   options: AuthorizedActionRouteOptions = {},
 ): Promise<void> {
-  app.get('/v1/authorized-actions', async (request) => {
+  app.get('/v1/authorized-actions', { config: { rateLimit: app.gatewayRateLimit } }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'tool_call:read');
-    const query = authorizedActionsQuerySchema.parse(request.query);
+    const parsed = authorizedActionsQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
+    const query = parsed.data;
+    const policyHash = options.currentPolicyHash?.();
     const rows: Array<ReturnType<typeof toAuthorizedActionSummary>> = [];
     const availableAt = query.status === 'waiting' ? new Date().toISOString() : undefined;
     let before: Pick<ExecutionGrantRecord, 'createdAt' | 'id'> | undefined;
@@ -58,7 +64,7 @@ export async function registerAuthorizedActionRoutes(
             store.getApprovalByToolCallId(grant.toolCallId),
             grant.receiptId ? store.getActionReceipt(grant.receiptId) : store.getActionReceiptByToolCallId(grant.toolCallId),
           ]);
-          const status = authorizedActionStatus(grant, receipt, toolCall);
+          const status = authorizedActionStatus(grant, receipt, toolCall, approval, policyHash);
           if (query.status !== 'all' && status !== query.status) return undefined;
           const extensionFields = await options.projectAuthorizedAction?.({
             approval,
@@ -70,7 +76,7 @@ export async function registerAuthorizedActionRoutes(
           });
           return {
             ...extensionFields,
-            ...toAuthorizedActionSummary({ approval, grant, receipt, status, toolCall }),
+            ...toAuthorizedActionSummary({ approval, grant, receipt, redaction: options.redaction, status, toolCall }),
           };
         }),
       );
@@ -88,11 +94,16 @@ function authorizedActionStatus(
   grant: ExecutionGrantRecord,
   receipt: ActionReceiptRecord | undefined,
   toolCall: ToolCallRecord,
+  approval?: ApprovalRecord,
+  policyHash?: string,
 ): AuthorizedActionStatus {
   if (receipt?.outcome?.status === 'failed' || toolCall.status === 'failed') return 'failed';
   if (receipt?.outcome?.status === 'succeeded' || toolCall.status === 'executed') return 'completed';
   if (grant.consumedAt) return 'consumed';
-  if (Date.parse(grant.expiresAt) <= Date.now()) return 'expired';
+  const now = Date.now();
+  if ([grant.expiresAt, receipt?.expiresAt, approval?.authorization?.expiresAt]
+    .some((date) => date !== undefined && !(Date.parse(date) > now))) return 'expired';
+  if (policyHash && grant.policyVersionHash && grant.policyVersionHash !== policyHash) return 'stale';
   return 'waiting';
 }
 
@@ -100,6 +111,7 @@ function toAuthorizedActionSummary(input: {
   approval?: ApprovalRecord;
   grant: ExecutionGrantRecord;
   receipt?: ActionReceiptRecord;
+  redaction?: RedactionOptions;
   status: AuthorizedActionStatus;
   toolCall: ToolCallRecord;
 }) {
@@ -147,7 +159,9 @@ function toAuthorizedActionSummary(input: {
                   : input.receipt.outcome.error,
                 recordedAt: input.receipt.outcome.recordedAt,
                 recordedBy: input.receipt.outcome.recordedBy,
-                result: input.toolCall.resultWithheld ? undefined : input.receipt.outcome.result,
+                result: input.toolCall.resultWithheld || !input.receipt.outcome.result
+                  ? undefined
+                  : redactToolCallResult(input.receipt.outcome.result, input.redaction),
                 status: input.receipt.outcome.status,
               }
             : undefined,

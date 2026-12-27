@@ -1,10 +1,8 @@
-import { Readable } from 'node:stream';
+import { rejectAmbiguousJson } from './route-utils';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { ResolvedAppConfig } from '../config';
 import {
-  assertNoDuplicateJsonKeys,
-  DuplicateJsonKeyError,
   hashCanonicalJson,
   type McpActionIngress,
 } from '../contracts/action-request';
@@ -191,7 +189,7 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRouteO
 
   // registerSecurityHooks enforces this exact limit globally. Repeat it in the
   // route metadata so Fastify security tooling can verify these public routes.
-  app.get('/.well-known/oauth-protected-resource', { config: { rateLimit: options.config.auth.rateLimit } }, async (_request, reply) => {
+  app.get('/.well-known/oauth-protected-resource', { config: { rateLimit: app.gatewayRateLimit } }, async (_request, reply) => {
     if (!transport.enabled) return disabled(reply);
     if (!presentsMcpOAuth(options.requestAuthentication)) return oauthMetadataDisabled(reply);
     return reply
@@ -199,7 +197,7 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRouteO
       .send(protectedResourceMetadata(options.config, options, additionalTools));
   });
 
-  app.get('/.well-known/oauth-protected-resource/mcp', { config: { rateLimit: options.config.auth.rateLimit } }, async (_request, reply) => {
+  app.get('/.well-known/oauth-protected-resource/mcp', { config: { rateLimit: app.gatewayRateLimit } }, async (_request, reply) => {
     if (!transport.enabled) return disabled(reply);
     if (!presentsMcpOAuth(options.requestAuthentication)) return oauthMetadataDisabled(reply);
     return reply
@@ -223,7 +221,7 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRouteO
 
   app.post(
     '/mcp',
-    { bodyLimit: MCP_MAX_REQUEST_BYTES, preParsing: rejectAmbiguousMcpJson },
+    { bodyLimit: MCP_MAX_REQUEST_BYTES, preParsing: rejectAmbiguousJson },
     async (request, reply) => {
       if (!transport.enabled) return disabled(reply);
       const auth = requireMcpPrincipal(request, options.requestAuthentication);
@@ -276,7 +274,7 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRouteO
             _meta: { 'actionproxy/catalogRevision': catalogRevision },
             capabilities: { tools: { listChanged: false } },
             protocolVersion: MCP_PROTOCOL_VERSION,
-            serverInfo: { name: 'actionproxy', version: '0.1.1' },
+            serverInfo: { name: 'actionproxy', version: '0.2.0' },
           }),
           transport.maxResponseBytes,
         );
@@ -1070,37 +1068,6 @@ function disabled(reply: FastifyReply): FastifyReply {
 
 function oauthMetadataDisabled(reply: FastifyReply): FastifyReply {
   return reply.status(404).send({ error: 'mcp_oauth_metadata_disabled' });
-}
-
-async function rejectAmbiguousMcpJson(
-  request: { headers: Record<string, unknown> },
-  _reply: unknown,
-  payload: AsyncIterable<unknown>,
-) {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of payload) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    length += buffer.byteLength;
-    if (length > MCP_MAX_REQUEST_BYTES) throw httpBodyError(413, 'MCP request body is too large.');
-    chunks.push(buffer);
-  }
-  const body = Buffer.concat(chunks);
-  if (isJsonContentType(String(request.headers['content-type'] ?? ''))) {
-    try {
-      assertNoDuplicateJsonKeys(body.toString('utf8'));
-    } catch (error) {
-      if (error instanceof DuplicateJsonKeyError) throw httpBodyError(400, error.message);
-      // Fastify remains authoritative for ordinary JSON syntax errors.
-    }
-  }
-  const replacement = Readable.from([body]) as Readable & { receivedEncodedLength?: number };
-  replacement.receivedEncodedLength = body.byteLength;
-  return replacement;
-}
-
-function httpBodyError(statusCode: number, message: string): Error {
-  return Object.assign(new Error(message), { statusCode });
 }
 
 class McpRequestTimeoutError extends Error {

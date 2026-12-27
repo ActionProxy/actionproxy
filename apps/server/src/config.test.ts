@@ -24,6 +24,18 @@ describe('ActionProxy config', () => {
     restoreEnv();
   });
 
+  it.each([
+    ['ACTIONPROXY_RATE_LIMIT_MAX', '-1'],
+    ['ACTIONPROXY_RATE_LIMIT_MAX', '1.5'],
+    ['ACTIONPROXY_RATE_LIMIT_MAX', 'invalid'],
+    ['ACTIONPROXY_RATE_LIMIT_WINDOW_MS', '0'],
+    ['ACTIONPROXY_RATE_LIMIT_WINDOW_MS', 'Infinity'],
+    ['ACTIONPROXY_RATE_LIMIT_WINDOW_MS', '9007199254740992'],
+  ])('rejects an invalid %s of %s before serving requests', (key, value) => {
+    process.env[key] = value;
+    expect(() => assertSafeStartupConfig(loadConfig())).toThrow(key);
+  });
+
   it('keeps the actual loopback Compose demos explicit development while production remains fail-closed', () => {
     const composeFiles = [
       new URL('../../../docker-compose.yml', import.meta.url),

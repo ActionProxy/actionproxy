@@ -8,6 +8,7 @@ import type {
   CancelApprovalInput,
   ConsumeExecutionGrantInput,
   ConsumeExecutionGrantResponse,
+  ExecutionGrant,
   ExportAuditEventsOptions,
   JsonObject,
   ListAuditEventsOptions,
@@ -167,20 +168,24 @@ export class ActionProxyClient {
     grantId: string,
     input: ConsumeExecutionGrantInput<TInput>,
   ): Promise<ConsumeExecutionGrantResponse> {
-    return this.request(`/v1/execution-grants/${encodeURIComponent(grantId)}/consume`, {
+    const response = await this.request<ConsumeExecutionGrantResponse>(`/v1/execution-grants/${encodeURIComponent(grantId)}/consume`, {
       body: input,
       method: 'POST',
     });
+    assertConsumedGrant(response, grantId, input);
+    return response;
   }
 
   async reportExecutionGrantOutcome<TInput extends JsonObject = JsonObject>(
     grantId: string,
     input: ReportExecutionGrantOutcomeInput,
   ): Promise<ReportExecutionGrantOutcomeResponse<TInput>> {
-    return this.request(`/v1/execution-grants/${encodeURIComponent(grantId)}/outcome`, {
+    const response = await this.request<ReportExecutionGrantOutcomeResponse<TInput>>(`/v1/execution-grants/${encodeURIComponent(grantId)}/outcome`, {
       body: input,
       method: 'POST',
     });
+    assertReportedOutcome(response, grantId, input.status);
+    return response;
   }
 
   async getRemediationPlan<TInput extends JsonObject = JsonObject>(toolCallId: string): Promise<RemediationPlan<TInput>> {
@@ -271,6 +276,61 @@ export class ActionProxyClient {
       ...additional,
     };
   }
+}
+
+// Successful HTTP status alone does not confirm a grant. The runner also
+// checks these bindings when the caller supplies its own client.
+export function assertConsumedGrant(
+  response: ConsumeExecutionGrantResponse,
+  grantId: string,
+  expected: { toolCallId: string; toolName: string; policyVersionHash?: string; inputHash?: string },
+): void {
+  const grant = response?.grant;
+  if (
+    response?.ok !== true ||
+    grant?.id !== grantId ||
+    grant.toolCallId !== expected.toolCallId ||
+    grant.toolName !== expected.toolName ||
+    typeof grant.consumedAt !== 'string' ||
+    typeof grant.expiresAt !== 'string' ||
+    !(Date.parse(grant.consumedAt) < Date.parse(grant.expiresAt)) ||
+    typeof grant.inputHash !== 'string' || !grant.inputHash ||
+    (expected.inputHash !== undefined && grant.inputHash !== expected.inputHash) ||
+    (expected.policyVersionHash !== undefined && grant.policyVersionHash !== expected.policyVersionHash)
+  ) {
+    throw new Error(`ActionProxy did not confirm consumption of grant ${grantId} for action ${expected.toolCallId}. Stop and reconcile before retrying.`);
+  }
+}
+
+export function assertReportedOutcome(
+  response: ReportExecutionGrantOutcomeResponse,
+  grantId: string,
+  status: ReportExecutionGrantOutcomeInput['status'],
+  consumed?: ExecutionGrant,
+): void {
+  const call = response?.toolCall;
+  if (
+    !call || typeof call.id !== 'string' || !call.id ||
+    typeof call.toolName !== 'string' || !call.toolName ||
+    call.status !== (status === 'succeeded' ? 'executed' : 'failed') ||
+    (consumed && (
+      call.id !== consumed.toolCallId || call.toolName !== consumed.toolName ||
+      response.grant?.inputHash !== consumed.inputHash ||
+      response.grant.policyVersionHash !== consumed.policyVersionHash ||
+      response.grant.consumedAt !== consumed.consumedAt ||
+      response.grant.expiresAt !== consumed.expiresAt ||
+      response.grant.receiptId !== consumed.receiptId ||
+      response.grant.receiptHash !== consumed.receiptHash
+    ))
+  ) {
+    throw new Error(`ActionProxy did not confirm the outcome of grant ${grantId}. Reconcile before retrying.`);
+  }
+  assertConsumedGrant(response, grantId, {
+    toolCallId: call.id,
+    toolName: call.toolName,
+    inputHash: call.inputHash,
+    policyVersionHash: call.policyVersionHash,
+  });
 }
 
 function idempotencyHeaders(idempotencyKey: string | undefined): Record<string, string> {

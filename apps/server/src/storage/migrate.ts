@@ -264,16 +264,27 @@ export function readSqliteAuditRows(
     filters.toolCallId ? `tool_call_id = ${sqlLiteral(filters.toolCallId)}` : undefined,
     filters.workspaceId ? `workspace_id = ${sqlLiteral(filters.workspaceId)}` : undefined,
   ].filter(Boolean);
-  const rows: Record<string, unknown>[] = [];
-  let pageSize = Math.min(count, 256);
-  while (rows.length < count) {
-    const last = rows.at(-1);
+  return readSqlitePages(databasePath, count, (last, size) => {
     const where = last
       ? [...conditions, `(timestamp, id) < (${sqlLiteral(String(last.timestamp))}, ${sqlLiteral(String(last.id))})`]
       : conditions;
-    const size = Math.min(pageSize, count - rows.length);
-    const sql = `SELECT * FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    return `SELECT * FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY timestamp DESC, id DESC LIMIT ${size};`;
+  });
+}
+
+// Every caller supplies a stable, unique cursor. Retry a read-only page with
+// fewer rows if the serialized output exceeds the CLI buffer.
+export function readSqlitePages(
+  databasePath: string,
+  count: number,
+  query: (last: Record<string, unknown> | undefined, size: number) => string,
+): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = [];
+  let pageSize = Math.min(count, 256);
+  while (rows.length < count) {
+    const size = Math.min(pageSize, count - rows.length);
+    const sql = query(rows.at(-1), size);
     try {
       const page = runSqlite(databasePath, sql, { json: true }) as Record<string, unknown>[];
       rows.push(...page);

@@ -97,7 +97,8 @@ If the runner stops unexpectedly, [check the file and audit trail](examples/exte
 before trying again.
 
 When finished with Compose, run `docker compose down` from the repository
-root. The SQLite volume retains the audit history.
+root. The volume keeps the SQLite history and any policy edits. If the demo
+behaves differently next time, [check the saved policy](docs/TROUBLESHOOTING.md#the-demo-changed-after-a-rebuild).
 
 ## Adopt in another project
 
@@ -154,7 +155,7 @@ ActionProxy Community is a developer preview. Review the
   before moving beyond the demo.
 - **Reconcile uncertain outcomes.** A one-use grant limits reuse of that
   authorization. A failed report can still follow a successful write. Check
-  the downstream system before retrying.
+  the downstream system before retrying. See [recovering a call](docs/TROUBLESHOOTING.md#a-request-timed-out-or-the-runner-stopped).
 - **Protect the evidence.** Stored inputs and results can contain raw data
   even when the UI redacts them. The audit chain checks local consistency.
   It has no independent anchor by default.

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app';
 
@@ -342,6 +342,119 @@ describe('tool call routes', () => {
     expect(response.json()).toMatchObject({ error: 'invalid_request' });
     expect(response.json().details.formErrors.join(' ')).toContain('Unrecognized key');
     expect(response.json().details.formErrors.join(' ')).toContain('taskContractId');
+  });
+
+  it.each([
+    ['a blank idempotency key', '', '{"query":"test"}'],
+    ['a number that rounds down to zero', 'case-6', '{"amount":1e-400}'],
+    ['a non-finite number', 'case-2', '{"amount":1e400}'],
+    ['excessive nesting', 'case-3', '{"list":' + '['.repeat(100) + '0' + ']'.repeat(100) + '}'],
+    ['an unpaired surrogate', 'case-4', '{"query":"\\ud800"}'],
+    ['a null character', 'case-5', '{"query":"\\u0000"}'],
+  ])('rejects %s without reserving a key or dispatching', async (_case, key, input) => {
+    const server = await makeApp();
+    const response = await server.inject({
+      headers: { 'content-type': 'application/json', 'idempotency-key': key },
+      method: 'POST',
+      payload: '{"agentId":"agent","reason":"Search","toolName":"docs.search","input":' + input + '}',
+      url: '/v1/tool-calls',
+    });
+    expect(response.statusCode).toBe(400);
+    expect((await server.inject('/v1/tool-calls')).json().toolCalls).toEqual([]);
+  });
+
+  it('does not invent a failed email notification when no default channel is enabled', async () => {
+    const server = await makeApp();
+    const { id, approval } = (await submit(server, 'gmail.send_email', { to: 'reader@example.test' }, 'Review')).json();
+    expect((await server.inject('/v1/approvals/' + approval.id)).json().approval.deliveries).toEqual([]);
+    const { events } = (await server.inject('/v1/audit?toolCallId=' + id)).json();
+    expect(events.map((event: { type: string }) => event.type)).not.toContain('approval_notification.failed');
+  });
+
+  it('expires pending approvals when the dashboard is the first read after expiry', async () => {
+    const server = await makeApp();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { approval } = (await submit(server, 'gmail.send_email', {}, 'Review')).json();
+      const { authorization } = (await server.inject('/v1/approvals/' + approval.id)).json().approval;
+      vi.setSystemTime(new Date(authorization.expiresAt));
+      const { counts } = (await server.inject('/v1/dashboard/overview')).json();
+      expect(counts).toMatchObject({ pendingApprovals: 0, statusCounts: { rejected: 1 } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('limits a grant approved near expiry to its remaining authorization time', async () => {
+    const server = await makeApp();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const call = (await server.inject({
+        method: 'POST', url: '/v1/tool-calls',
+        payload: { toolName: 'local.write', action: { executionMode: 'external_grant' }, input: {}, agentId: 'agent', reason: 'Write' },
+      })).json();
+      const url = '/v1/approvals/' + call.approval.id;
+      const deadline = (await server.inject(url)).json().approval.authorization.expiresAt;
+      vi.setSystemTime(Date.parse(deadline) - 500);
+      const approval = await server.inject({ method: 'POST', url: url + '/approve', payload: { approvedBy: 'reviewer' } });
+      const grant = approval.json().toolCall.result.grant;
+      expect(grant.expiresAt).toBe(deadline);
+      vi.setSystemTime(Date.parse(deadline));
+      expect((await server.inject('/v1/authorized-actions')).json().authorizedActions).toEqual([]);
+      const consume = await server.inject({
+        method: 'POST', url: '/v1/execution-grants/' + grant.id + '/consume',
+        payload: { toolCallId: call.id, toolName: 'local.write', input: {} },
+      });
+      expect(consume.statusCode).toBe(409);
+      const attempts = (await server.inject('/v1/tool-calls/' + call.id + '/execution-attempts')).json().attempts;
+      expect(attempts).toMatchObject([{ state: 'reserved' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses ambiguous decision bodies and unknown approval options before recording a decision', async () => {
+    const server = await makeApp();
+    const proposal = (await submit(server, 'gmail.send_email', { to: 'original@example.com' }, 'Review')).json();
+    const url = '/v1/approvals/' + proposal.approval.id;
+    const ambiguous = [
+      ['approve', '{"inputDecision":{"mode":"edited","input":{"to":"a","t\\u006f":"b"}}}'],
+      ['approve', '{"inputDecison":{"mode":"edited","input":{"to":"a"}}}'],
+      ['reject', '{"reason":"first","reason":"last"}'],
+      ['cancel', '{"reason":"first","reason":"last"}'],
+    ] as const;
+    for (const [operation, payload] of ambiguous) {
+      const response = await server.inject({
+        headers: { 'content-type': 'application/json' },
+        method: 'POST', payload, url: url + '/' + operation,
+      });
+      expect(response.statusCode).toBe(400);
+      expect((await server.inject(url)).json().approval.status).toBe('pending');
+    }
+    const attempts = await server.inject('/v1/tool-calls/' + proposal.id + '/execution-attempts');
+    expect(attempts.json().attempts).toEqual([]);
+  });
+
+  it('keeps a grant usable after an ambiguous consume and a result reportable after an ambiguous outcome', async () => {
+    const server = await makeApp();
+    const proposal = { action: { executionMode: 'external_grant' }, agentId: 'runner', input: { query: 'test' }, reason: 'Read', toolName: 'docs.search' };
+    const call = (await server.inject({ method: 'POST', url: '/v1/tool-calls', payload: proposal })).json();
+    const grant = '/v1/execution-grants/' + call.result.grant.id;
+    const post = (operation: string, payload: string) => server.inject({
+      headers: { 'content-type': 'application/json' }, method: 'POST', payload, url: grant + '/' + operation,
+    });
+    const binding = JSON.stringify({ toolCallId: call.id, toolName: proposal.toolName, input: proposal.input });
+    expect((await post('consume', binding.replace('"test"', '"first","query":"test"'))).statusCode).toBe(400);
+    expect((await post('consume', binding)).statusCode).toBe(200);
+    expect((await post('outcome', '{"status":"failed","status":"succeeded"}')).statusCode).toBe(400);
+    expect((await post('outcome', '{"status":"succeeded","result":{"ok":true}}')).statusCode).toBe(200);
+  });
+
+  it.each(['/v1/tool-calls?limit=0', '/v1/authorized-actions?status=typo'])('returns a client error for %s', async (url) => {
+    const server = await makeApp();
+    const response = await server.inject(url);
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toBe('invalid_request');
   });
 
   it('rejects duplicate JSON keys before normalization', async () => {

@@ -1,13 +1,3 @@
-.first-tool-next {
-  margin-top: 1.5rem;
-  padding: 1.25rem;
-  border: 1px solid #b4dace;
-  border-radius: 12px;
-  background: #eef8f4;
-}
-.first-tool-next p {
-  margin-block: 0.5rem 1rem;
-}
 .first-tool-steps {
   padding-left: 1.4rem;
   max-width: 900px;
@@ -18,6 +8,7 @@
 }
 .first-tool-steps pre {
   padding: 1rem;
+  color: var(--ink);
   overflow-x: auto;
   background: #f5f7fa;
   border: 1px solid #dce3eb;
@@ -152,7 +143,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--focus) 35%, transparent);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 input,
@@ -289,9 +280,8 @@ pre {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
-  margin-top: 13px;
 }
-.environment-badges span {
+.environment-badges span:not(.health-pill) {
   background: rgb(255 255 255 / 9%);
   border: 1px solid rgb(255 255 255 / 15%);
   border-radius: 999px;
@@ -653,6 +643,18 @@ th {
   gap: 12px;
   justify-content: space-between;
 }
+.approval-item,
+.approval-detail {
+  overflow-wrap: anywhere;
+}
+.approval-item p {
+  margin: 4px 0;
+}
+.approval-item code,
+.approval-detail .record-title p {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
 .approval-item:hover {
   background: #edf6f4;
   text-decoration: none;
@@ -753,6 +755,11 @@ th {
   flex: 1;
   max-width: 620px;
 }
+.audit-scope {
+  color: var(--muted);
+  font-size: 0.88rem;
+  margin: 0 0 16px;
+}
 .audit-group {
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -782,6 +789,8 @@ th {
   padding: 12px;
 }
 .timeline-event {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--line);
   border-radius: 7px;
 }
@@ -793,7 +802,15 @@ th {
   justify-content: space-between;
   padding: 10px;
 }
+.timeline-event summary::before {
+  content: "+";
+  font-weight: 700;
+}
+.timeline-event[open] summary::before {
+  content: "−";
+}
 .timeline-event summary span {
+  margin-left: auto;
   color: var(--muted);
   font-size: 0.78rem;
 }
@@ -1076,43 +1093,44 @@ th {
   font-weight: 750;
   padding: 6px 8px;
 }
-.email-approval-preview,
+.approval-preview,
 .approval-policy-reason {
   border: 1px solid var(--line);
   border-radius: 9px;
   margin-top: 14px;
   padding: 14px;
 }
-.email-preview-heading {
+.approval-preview-heading {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   justify-content: space-between;
 }
-.email-approval-preview h2,
+.approval-preview h2,
 .approval-policy-reason h2 {
   font-size: 1rem;
   margin: 0;
 }
-.email-approval-preview dl {
+.approval-preview dl {
   display: grid;
   gap: 0;
   margin: 12px 0 0;
 }
-.email-approval-preview dl > div {
+.approval-preview dl > div {
   border-top: 1px solid var(--line);
   display: grid;
   gap: 10px;
   grid-template-columns: 90px minmax(0, 1fr);
   padding: 10px 0;
 }
-.email-approval-preview dt {
+.approval-preview dt {
   color: var(--muted);
   font-size: 0.78rem;
   font-weight: 800;
   text-transform: uppercase;
 }
-.email-approval-preview dd {
+.approval-preview dd {
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1160,8 +1178,23 @@ button.danger-confirm {
   align-items: center;
   cursor: pointer;
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   font-weight: 800;
   min-height: 44px;
+}
+.approval-technical-details > summary span {
+  flex: 1 1 13rem;
+}
+.approval-technical-details > summary small {
+  color: var(--teal);
+  margin-left: 24px;
+}
+.approval-technical-details[open] > summary svg {
+  transform: rotate(90deg);
+}
+.approval-safety-note svg {
+  flex-shrink: 0;
 }
 .approval-technical-details[open] > summary {
   border-bottom: 1px solid var(--line);
@@ -2071,6 +2104,7 @@ button.danger-confirm {
   .topbar {
     border-radius: 9px 9px 0 0;
     flex-direction: column;
+    gap: 10px;
   }
   .topbar-actions {
     justify-content: space-between;
@@ -2145,9 +2179,27 @@ button.danger-confirm {
   .approval-item .status-badge {
     align-self: flex-start;
   }
+  .approval-preview dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
   .audit-toolbar label {
     max-width: none;
     width: 100%;
+  }
+  .timeline-event summary {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 10px;
+  }
+  .timeline-event summary::before {
+    grid-row: span 2;
+  }
+  .timeline-event summary code {
+    font-size: 0.82rem;
+  }
+  .timeline-event summary span {
+    margin-left: 0;
   }
 }
 

@@ -3,9 +3,8 @@ import { z } from 'zod';
 import type { ExecutionGrantService } from '../security/execution-grants';
 import { requireScope } from '../security/scopes';
 import { remediationDescriptorSchema } from '../services/remediation';
-import { redactReceiptSignature, redactToolCallResult } from '../security/redaction';
-import { authContext, mapKnownError } from './route-utils';
-import { headerValue } from './route-utils';
+import { redactReceipt, redactToolCall, type RedactionOptions } from '../security/redaction';
+import { authContext, headerValue, mapKnownError, rejectAmbiguousJson } from './route-utils';
 import { parseMcpWrapperSessionId } from '../security/influence-scope';
 
 const consumeExecutionGrantSchema = z.object({
@@ -31,8 +30,12 @@ const reportExecutionGrantOutcomeSchema = z.object({
 export async function registerExecutionGrantRoutes(
   app: FastifyInstance,
   executionGrants: ExecutionGrantService,
+  redaction: RedactionOptions = {},
 ): Promise<void> {
-  app.post('/v1/execution-grants/:id/consume', async (request, reply) => {
+  app.post('/v1/execution-grants/:id/consume', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'execution_grant:consume');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const parsed = consumeExecutionGrantSchema.safeParse(request.body);
@@ -65,7 +68,10 @@ export async function registerExecutionGrantRoutes(
     }
   });
 
-  app.post('/v1/execution-grants/:id/outcome', async (request, reply) => {
+  app.post('/v1/execution-grants/:id/outcome', {
+    config: { rateLimit: app.gatewayRateLimit },
+    preParsing: rejectAmbiguousJson,
+  }, async (request, reply) => {
     const auth = requireScope(authContext(request), 'execution_grant:consume');
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const parsed = reportExecutionGrantOutcomeSchema.safeParse(request.body);
@@ -93,23 +99,14 @@ export async function registerExecutionGrantRoutes(
         },
         ok: true,
         receipt: result.receipt
-          ? redactReceiptSignature(result.receipt)
-          : result.receipt,
-        toolCall: {
-          ...result.toolCall,
-          result: isJsonObject(result.toolCall.result)
-            ? redactToolCallResult(result.toolCall.result)
-            : result.toolCall.result,
-        },
+          ? redactReceipt(result.receipt, redaction, result.toolCall.resultWithheld)
+          : undefined,
+        toolCall: redactToolCall(result.toolCall, redaction),
       };
     } catch (error) {
       return mapKnownError(reply, error);
     }
   });
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function optionalWrapperSessionId(value: string | string[] | undefined): string | null | undefined {

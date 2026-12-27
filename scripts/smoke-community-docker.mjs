@@ -60,6 +60,10 @@ async function runSqlitePersistenceSmoke() {
   await waitForHealth();
   await assertHealth();
 
+  const policy = await getJson('/v1/policy');
+  policy.tools['demo.persisted'] = { approval: 'deny', reason: 'Policy persistence smoke' };
+  await putJson('/v1/policy', policy);
+
   const email = await submitToolCall({
     agentId: 'docker-sqlite-smoke-agent',
     input: {
@@ -95,6 +99,8 @@ async function runSqlitePersistenceSmoke() {
 
   startContainer({ storage: 'sqlite', volume: volumeName });
   await waitForHealth();
+  const restored = await getJson('/v1/policy');
+  assert(restored.tools['demo.persisted']?.approval === 'deny', 'Edited policy must survive container replacement');
   const pending = await getJson('/v1/approvals/pending');
   assert(
     pending.approvals?.some((approval) => approval.id === approvalId),

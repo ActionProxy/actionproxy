@@ -1,5 +1,6 @@
-import type { JsonObject } from '../models';
+import type { ActionReceiptRecord, JsonObject, RemediationDescriptor, ToolCallRecord } from '../models';
 import type { PolicyFile } from '../policy/policy-types';
+import { isModelVisibleResultWithheld, WITHHELD_MODEL_RESULT_MESSAGE } from './result-visibility';
 
 const DEFAULT_SENSITIVE_KEYS = new Set([
   'accesstoken',
@@ -53,10 +54,16 @@ export function redactJsonObjectAtPath(
 }
 
 export function redactToolCallResult(value: JsonObject, options: RedactionOptions = {}): JsonObject {
-  return redactJsonObject(value, {
-    ...options,
-    fields: [...new Set([...(options.fields ?? []), ...TOOL_CALL_RESULT_AUTHORIZATION_PATHS])],
-  });
+  const fields = [...(options.fields ?? []), ...TOOL_CALL_RESULT_AUTHORIZATION_PATHS];
+  // A receipt stores the outcome directly, while external tool calls wrap it
+  // in externalExecutionOutcome. Keep legacy relative paths in both cases.
+  for (const field of options.fields ?? []) {
+    if (field.trim().startsWith('result.')) {
+      const path = field.trim().slice('result.'.length);
+      fields.push(path, 'externalExecutionOutcome.' + path);
+    }
+  }
+  return redactJsonObject(value, { ...options, fields });
 }
 
 export function redactReceiptSignature<T extends { signature: string }>(
@@ -64,6 +71,96 @@ export function redactReceiptSignature<T extends { signature: string }>(
   options: RedactionOptions = {},
 ): T {
   return { ...receipt, signature: options.replacement ?? '[REDACTED]' };
+}
+
+// Context and rule evaluation are alternate views of the same arguments.
+// Expand only the known provenance aliases so unrelated values remain visible.
+export function redactPolicyEvidence<T>(value: T, options: RedactionOptions): T {
+  const paths = pathSet(options.fields ?? []);
+  const masked = new Set<string>();
+  if (paths.has('input.amount') || paths.has('input.amountCents')) {
+    masked.add('amount');
+    masked.add('amountThreshold');
+  }
+  if (paths.has('input.currency')) masked.add('currency');
+  for (const key of masked) paths.add('canonicalPolicyContext.' + key + '.value');
+  if (masked.size && isRecord(value) && Array.isArray(value.ruleEvaluations)) {
+    value.ruleEvaluations.forEach((rule, i) => {
+      if (!isRecord(rule) || !Array.isArray(rule.conditions)) return;
+      rule.conditions.forEach((condition, j) => {
+        if (isRecord(condition) && typeof condition.key === 'string' && masked.has(condition.key)) {
+          paths.add(`ruleEvaluations.${i}.conditions.${j}.actual`);
+        }
+      });
+    });
+  }
+  return redactValue(value, paths, options.replacement ?? '[REDACTED]', []) as T;
+}
+
+export function redactEnvelope<T>(value: T, options: RedactionOptions): T {
+  return redactValue(value, pathSet(options.fields ?? []), options.replacement ?? '[REDACTED]', []) as T;
+}
+
+function redactMetadata(metadata: JsonObject, options: RedactionOptions): JsonObject {
+  // Retain support for older unqualified metadata paths.
+  const fields = options.fields?.flatMap((field) => [field, 'metadata.' + field]);
+  return redactJsonObjectAtPath(metadata, 'metadata', { ...options, fields });
+}
+
+export function redactToolCall<T extends ToolCallRecord>(
+  toolCall: T,
+  redaction: RedactionOptions,
+): T {
+  const withholdModelResult = isModelVisibleResultWithheld(toolCall);
+  return {
+    ...toolCall,
+    actionEnvelope: redactEnvelope(toolCall.actionEnvelope, redaction),
+    canonicalPolicyContext: redactPolicyEvidence({ canonicalPolicyContext: toolCall.canonicalPolicyContext }, redaction).canonicalPolicyContext,
+    decisionTrace: redactPolicyEvidence(toolCall.decisionTrace, redaction),
+    input: redactJsonObjectAtPath(toolCall.input, 'input', redaction),
+    metadata: redactMetadata(toolCall.metadata, redaction),
+    error: withholdModelResult ? WITHHELD_MODEL_RESULT_MESSAGE : toolCall.error,
+    result: withholdModelResult
+      ? undefined
+      : isRecord(toolCall.result)
+        ? redactToolCallResult(toolCall.result, redaction)
+        : toolCall.result,
+  };
+}
+
+export function redactReceipt(
+  receipt: ActionReceiptRecord,
+  redaction: RedactionOptions,
+  resultWithheld = false,
+): ActionReceiptRecord {
+  const safeReceipt = redactReceiptSignature({
+    ...receipt,
+    source: redactEnvelope({ source: receipt.source }, redaction).source,
+  }, redaction);
+  if (!receipt.outcome) return safeReceipt;
+  return {
+    ...safeReceipt,
+    outcome: {
+      ...receipt.outcome,
+      error: resultWithheld && receipt.outcome.error ? WITHHELD_MODEL_RESULT_MESSAGE : receipt.outcome.error,
+      remediation: receipt.outcome.remediation ? redactRemediation(receipt.outcome.remediation, redaction) : undefined,
+      result: resultWithheld
+        ? undefined
+        : receipt.outcome.result
+          ? redactToolCallResult(receipt.outcome.result, redaction)
+          : undefined,
+    },
+  };
+}
+
+export function redactRemediation(remediation: RemediationDescriptor, redaction: RedactionOptions): RemediationDescriptor {
+  return {
+    ...remediation,
+    action: redactEnvelope(remediation.action, redaction),
+    evidence: remediation.evidence ? redactJsonObject(remediation.evidence, redaction) : undefined,
+    input: remediation.input ? redactJsonObjectAtPath(remediation.input, 'input', redaction) : undefined,
+    metadata: remediation.metadata ? redactMetadata(remediation.metadata, redaction) : undefined,
+  };
 }
 
 function redactValue(value: unknown, redactedPaths: Set<string>, replacement: string, path: string[]): unknown {

@@ -66,7 +66,7 @@ import {
 import { validContentInfluenceBindingHash } from '../contracts/content-influence';
 import { hashJson } from '../security/crypto';
 import type { PolicyVersionRecord, PolicyVersionStore } from './migrate';
-import { readSqliteAuditRows, runSqlite, runSqliteMigrations, sqlJsonLiteral, sqlLiteral } from './migrate';
+import { readSqliteAuditRows, readSqlitePages, runSqlite, runSqliteMigrations, sqlJsonLiteral, sqlLiteral } from './migrate';
 import {
   ApproverPrincipalConflictError,
   isSqliteApproverPrincipalUniqueViolation,
@@ -200,13 +200,14 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
       filters.toolName ? `tool_name = ${sqlLiteral(filters.toolName)}` : undefined,
     ].filter(Boolean);
     const limit = filters.limit ?? 100;
-    const sql = `
-      SELECT * FROM tool_calls
-      ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY created_at DESC
-      LIMIT ${Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100};
-    `;
-    return this.query(sql).map(toolCallFromRow);
+    const count = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+    return readSqlitePages(this.databasePath, count, (last, size) => {
+      const conditions = last
+        ? [...where, `(created_at, id) < (${sqlLiteral(String(last.created_at))}, ${sqlLiteral(String(last.id))})`]
+        : where;
+      return `SELECT * FROM tool_calls ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''}
+        ORDER BY created_at DESC, id DESC LIMIT ${size};`;
+    }).map(toolCallFromRow);
   }
 
   async recordContentExposure(record: ContentExposureRecord): Promise<'conflict' | 'created' | 'replay'> {
@@ -313,8 +314,17 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
     return row ? approvalFromRow(row) : undefined;
   }
 
-  async listPendingApprovals(): Promise<ApprovalRecord[]> {
-    return this.query("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC;").map(approvalFromRow);
+  async listPendingApprovals(expiresThrough?: string): Promise<ApprovalRecord[]> {
+    const expired = expiresThrough
+      ? `AND julianday(json_extract(authorization_json, '$.expiresAt')) <= julianday(${sqlLiteral(expiresThrough)})`
+      : '';
+    return readSqlitePages(this.databasePath, Infinity, (last, size) => {
+      const after = last
+        ? `AND (created_at, id) > (${sqlLiteral(String(last.created_at))}, ${sqlLiteral(String(last.id))})`
+        : '';
+      return `SELECT * FROM approvals WHERE status = 'pending' ${expired} ${after}
+        ORDER BY created_at ASC, id ASC LIMIT ${size};`;
+    }).map(approvalFromRow);
   }
 
   async recordApprovalDecisionAtomically(input: AtomicApprovalDecisionInput): Promise<AtomicApprovalDecisionResult> {
@@ -411,11 +421,25 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
     return { approval: current, outcome: 'authorization_mismatch' };
   }
 
+  private closePendingApproval(approvalId: string, update: string): SqliteRow | undefined {
+    // changes() refers to the immediately preceding compare-and-set. A losing
+    // reviewer must never close a call another reviewer just approved.
+    return this.query(`
+      BEGIN IMMEDIATE;
+      ${update}
+      UPDATE tool_calls
+      SET status = 'rejected', updated_at = (SELECT updated_at FROM approvals WHERE id = ${sqlLiteral(approvalId)})
+      WHERE changes() = 1 AND status = 'pending_approval'
+        AND (id, workspace_id) = (SELECT tool_call_id, workspace_id FROM approvals WHERE id = ${sqlLiteral(approvalId)});
+      COMMIT;
+    `)[0];
+  }
+
   async rejectApprovalAtomically(input: AtomicApprovalRejectionInput): Promise<AtomicApprovalRejectionResult> {
     if (input.authorization && !authorizationGuardIsSelfConsistent(input.authorization)) {
       return { outcome: 'authorization_mismatch' };
     }
-    const rows = this.query(`
+    const row = this.closePendingApproval(input.approvalId, `
       UPDATE approvals
       SET status = 'rejected',
           rejected_by = ${sqlLiteral(input.rejectedBy)},
@@ -434,7 +458,7 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
         AND ${sqliteOptionalAuthorizationNotExpiredClause(input.authorization)}
       RETURNING *;
     `);
-    if (rows[0]) return { approval: approvalFromRow(rows[0]), outcome: 'rejected' };
+    if (row) return { approval: approvalFromRow(row), outcome: 'rejected' };
     return this.classifyTerminalTransitionFailure(input.approvalId, input.authorization);
   }
 
@@ -442,7 +466,7 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
     if (input.authorization && !authorizationGuardIsSelfConsistent(input.authorization)) {
       return { outcome: 'authorization_mismatch' };
     }
-    const rows = this.query(`
+    const row = this.closePendingApproval(input.approvalId, `
       UPDATE approvals
       SET status = 'cancelled',
           cancelled_at = ${sqlLiteral(input.updatedAt)},
@@ -462,13 +486,13 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
         AND ${sqliteOptionalAuthorizationNotExpiredClause(input.authorization)}
       RETURNING *;
     `);
-    if (rows[0]) return { approval: approvalFromRow(rows[0]), outcome: 'cancelled' };
+    if (row) return { approval: approvalFromRow(row), outcome: 'cancelled' };
     return this.classifyTerminalTransitionFailure(input.approvalId, input.authorization);
   }
 
   async expireApprovalAtomically(input: AtomicApprovalExpiryInput): Promise<AtomicApprovalExpiryResult> {
     if (!authorizationIdentityIsUsable(input.authorization)) return { outcome: 'authorization_mismatch' };
-    const rows = this.query(`
+    const row = this.closePendingApproval(input.approvalId, `
       UPDATE approvals
       SET status = 'expired',
           expired_at = ${sqlLiteral(input.expiredAt)},
@@ -490,7 +514,7 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
         AND julianday(json_extract(authorization_json, '$.expiresAt')) <= julianday('now')
       RETURNING *;
     `);
-    if (rows[0]) return { approval: approvalFromRow(rows[0]), outcome: 'expired' };
+    if (row) return { approval: approvalFromRow(row), outcome: 'expired' };
     const current = await this.getApproval(input.approvalId);
     if (!current) return { outcome: 'not_found' };
     if (current.status !== 'pending') return { approval: current, outcome: 'already_final' };
@@ -975,6 +999,12 @@ export class SqliteStore implements Store, AuditStore, PolicyVersionStore {
           SELECT 1 FROM execution_grants
           WHERE id = ${sqlLiteral(input.grantId)} AND consumed_at IS NOT NULL
         ) THEN 'grant_already_consumed'
+        WHEN NOT EXISTS (
+          SELECT 1 FROM execution_grants
+          WHERE id = ${sqlLiteral(input.grantId)}
+            AND julianday(expires_at) > julianday('now')
+            ${input.authorizationExpiresAt === undefined ? '' : `AND julianday(${sqlLiteral(input.authorizationExpiresAt)}) > julianday('now')`}
+        ) THEN 'grant_expired'
         WHEN EXISTS (
           SELECT 1 FROM execution_attempts
           WHERE id = ${sqlLiteral(input.attemptId)} AND state != 'reserved'

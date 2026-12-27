@@ -140,7 +140,7 @@ frozen install. Packing builds the wrapper.
 
 ```bash
 corepack pnpm --filter @actionproxy/mcp-wrapper pack \
-  --out actionproxy-mcp-wrapper-0.1.1.tgz
+  --out actionproxy-mcp-wrapper-0.2.0.tgz
 ```
 
 From your application directory, install the archive using its actual path.
@@ -148,7 +148,7 @@ Record the source revision and digest. The version alone cannot distinguish
 this build from the npm release.
 
 ```bash
-npm install /absolute/path/to/actionproxy/actionproxy-mcp-wrapper-0.1.1.tgz
+npm install /absolute/path/to/actionproxy/actionproxy-mcp-wrapper-0.2.0.tgz
 ```
 
 ### Released wrapper for legacy hosts
@@ -222,6 +222,17 @@ A `tools/call` goes to `POST /v1/mcp/tool-calls` for policy evaluation.
 Blocked and rejected requests return an MCP error. Pending requests wait.
 The wrapper forwards the final arguments only after successful consumption
 of the exact grant. It reports the outcome before releasing a result.
+
+In this source build, both newline and Content-Length frames require valid
+UTF-8 JSON with unique object keys and at most 64 levels of nesting. Use
+strings for integers outside JavaScript's safe range. The wrapper rejects
+non-finite numbers, numbers that underflow to zero, NUL characters and
+unpaired surrogates.
+
+Custom gateways must return the same consumed grant with the outcome.
+The wrapper checks the action, tool, input and policy hashes, timestamps
+and any receipt IDs and hashes. It keeps a separate copy of the approved
+arguments while waiting for grant confirmation.
 
 **If the result is missing, inspect the attempt before retrying.** A timeout
 after dispatch is reported as `timed_out`. A disconnect, malformed result or

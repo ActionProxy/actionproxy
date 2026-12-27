@@ -102,8 +102,8 @@ remain useful but are not represented as a rerun against the current tree.
 
 The public workflow and local release tooling are designed to cover:
 
-- frozen install, unit/integration tests, type checks, and builds on Node 22 and
-  Node 24;
+- frozen install, unit/integration tests, type checks, and builds on the
+  supported Node 24 release;
 - policy allow, deny, require-approval, rejection, cancellation, expiry,
   both edited-input approval forms for single-reviewer Community actions,
   original-only and multi-reviewer edit rejection, absence of an approval
@@ -140,7 +140,7 @@ corepack pnpm smoke:mcp-package
 | Surface | Automated evidence | Live or external evidence still missing |
 | --- | --- | --- |
 | HTTP gateway | Service, route, browser, Docker, storage, approval, grant, execution-attempt, and audit tests | Repeat the complete lifecycle from the final clean archive and correlate only current-run IDs and dispatch counts |
-| JavaScript SDK / external runner | Unit and conformance tests plus isolated offline tarball installation | Run the generated SDK starter against the final candidate under Node 22 and 24; downstream provider effects remain operator-owned |
+| JavaScript SDK / external runner | Unit and conformance tests plus isolated offline tarball installation | Run the generated SDK starter against the final candidate on supported Node 24. Downstream provider effects remain operator-owned. |
 | stdio MCP wrapper | Real deterministic child processes, discovery, exact-once forwarding, cancellation, timeout, hostile output, and packaged smoke | Run the generated MCP starter and full manual approval lifecycle from the final candidate; an arbitrary third-party MCP smoke is useful but not a baseline blocker |
 | Google Workspace downstream MCP reference | Exact top-level wheel URL and SHA-256 pin, checked-in policy/config review, 27/27 isolated safety tests on each supported Node major, demo-script syntax/build checks, and the MCP wrapper's deterministic child-process and exact-grant coverage | Post-release experimental validation: from the final clean archive, independently verify the pinned artifact and record its source/license review, then use a dedicated test account to prove a real read, zero draft effects before approval, exactly one draft after approval, rejection/cancellation with zero effects, send denial with no dispatch, audit validity, and sanitized cleanup |
 | Experimental `/mcp` | Metadata, OAuth challenge/binding, session, list/call, allow/approval/deny, replay, timeout, and hostile-output tests | No live external authorization-server/ChatGPT interoperability claim; keep the adapter experimental until that is tested |

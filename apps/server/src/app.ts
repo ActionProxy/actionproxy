@@ -4,7 +4,8 @@ import { registerPqcReadinessRoutes } from './routes/pqc-readiness';
 import { assertSafeStartupConfig, unsafeLocalBindWarning, withConfigDefaults, type AppConfig } from './config';
 import { loadPolicy } from './policy/load-policy';
 import { PolicyManager } from './policy/policy-manager';
-import type { DeterministicPolicyProvider } from './policy/policy-provider';
+import { hashPolicy, type DeterministicPolicyProvider } from './policy/policy-provider';
+import type { PolicyFile } from './policy/policy-types';
 import { LocalDevStore } from './storage/local-dev-store';
 import { JsonlAuditStore } from './storage/jsonl-audit-store';
 import { SqliteStore } from './storage/sqlite-store';
@@ -45,11 +46,9 @@ import { ApproverDirectoryService } from './services/approver-directory';
 import { PolicyDetectorService } from './services/policy-detector';
 import { AuthService } from './security/auth-service';
 import { ChainedAuditStore } from './security/audit-chain';
-import { hashJson } from './security/crypto';
 import { ExecutionGrantService } from './security/execution-grants';
 import { registerSecurityHooks } from './security/http-security';
 import type { HttpErrorProjector, McpRequestAuthentication } from './security/http-security';
-import { redactionOptionsFromPolicy } from './security/redaction';
 import { createTelemetryRecorder } from './telemetry/telemetry';
 import { createExecutionAuthorizationAuthority } from './contracts/execution-authorization';
 import { createNativeExecutionAuthorizationAuthority } from './contracts/native-execution-authorization';
@@ -145,7 +144,9 @@ async function buildComposedApp<Modules>(
       await store.close();
     });
   }
-  await recordPolicyVersion(store, policy);
+  const policyVersionHash = hashPolicy(policy);
+  const policyVersionId = `policy_${policyVersionHash.slice(0, 16)}`;
+  await recordPolicyVersion(store, policy, policyVersionId);
   const localExecutionMode = resolvedConfig.localExecution?.mode ?? 'disabled';
   const executionAuthorizations = createExecutionAuthorizationAuthority();
   const nativeExecutionAuthorizations = createNativeExecutionAuthorizationAuthority();
@@ -169,7 +170,7 @@ async function buildComposedApp<Modules>(
     store,
     auditStore,
     telemetry,
-    () => hashJson(policyManager.getPolicy()),
+    () => hashPolicy(policyManager.getPolicy()),
     executionAuthorizations,
     async (toolCall, input) => {
       await actionProxy.assertExternalDispatchCurrent(toolCall, input);
@@ -177,7 +178,7 @@ async function buildComposedApp<Modules>(
     },
     nativeExecutionAuthorizations.verifier,
   );
-  const redaction = redactionOptionsFromPolicy(policy);
+  const { redaction } = policyManager;
 
   actionProxy = new ActionProxyService({
     approvalNotifier,
@@ -185,8 +186,8 @@ async function buildComposedApp<Modules>(
     executionGrants,
     executionAuthorizations,
     policy,
-    policyVersionHash: policyHash(policy),
-    policyVersionId: `policy_${policyHash(policy).slice(0, 16)}`,
+    policyVersionHash,
+    policyVersionId,
     policyDetector,
     policyProvider: overrides.policyProvider,
     receiptSigningSecret: resolvedConfig.executionGrants.secret,
@@ -265,7 +266,11 @@ async function buildComposedApp<Modules>(
   });
   await registerApprovalRoutes(app, actionProxy, redaction, approvalRouteOptions);
   await registerAuditRoutes(app, auditStore, redaction, telemetry);
-  await registerAuthorizedActionRoutes(app, store, authorizedActionRouteOptions);
+  await registerAuthorizedActionRoutes(app, store, {
+    ...authorizedActionRouteOptions,
+    currentPolicyHash: () => hashPolicy(policyManager.getPolicy()),
+    redaction,
+  });
   await registerPolicyRoutes(app, policyManager, auditStore, {
     approverDirectory,
     environment: resolvedConfig.deployment?.mode ?? 'local',
@@ -282,6 +287,7 @@ async function buildComposedApp<Modules>(
     });
   }
   await registerDashboardRoutes(app, {
+    listPendingApprovals: () => actionProxy.listPendingApprovals(),
     auditStore,
     config: resolvedConfig,
     integrationConfig,
@@ -289,8 +295,8 @@ async function buildComposedApp<Modules>(
     redaction,
     store,
   });
-  await registerExecutionGrantRoutes(app, executionGrants);
-  await registerReceiptRoutes(app, store);
+  await registerExecutionGrantRoutes(app, executionGrants, redaction);
+  await registerReceiptRoutes(app, store, redaction);
   await registerMcpRoutes(app, {
     actionProxy,
     config: resolvedConfig,
@@ -344,20 +350,15 @@ async function createStores(config: AppConfig): Promise<AppStores> {
   };
 }
 
-async function recordPolicyVersion(store: Store, policy: unknown): Promise<void> {
+async function recordPolicyVersion(store: Store, policy: PolicyFile, id: string): Promise<void> {
   if (!hasPolicyVersionStore(store)) return;
 
-  const hash = policyHash(policy).slice(0, 16);
   await store.recordPolicyVersion({
     createdAt: new Date().toISOString(),
-    id: `policy_${hash}`,
-    policy: policy as Parameters<PolicyVersionStore['recordPolicyVersion']>[0]['policy'],
-    version: String((policy as { version?: unknown }).version ?? 'unknown'),
+    id,
+    policy,
+    version: String(policy.version),
   });
-}
-
-function policyHash(policy: unknown): string {
-  return hashJson(policy);
 }
 
 function hasPolicyVersionStore(store: Store): store is Store & PolicyVersionStore {

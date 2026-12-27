@@ -44,24 +44,77 @@ export function buildPolicySchema() {
         type: 'number',
         examples: [1],
       },
-      default: { $ref: '#/$defs/policyRule' },
+      default: {
+        $ref: '#/$defs/policyRule',
+        type: 'object',
+        description: 'Unconditional fallback when no tool rule matches.',
+        properties: { conditions: { type: 'object', maxProperties: 0 } },
+      },
       tools: {
         description:
           'Exact tool names or terminal namespace wildcards such as payments.*.',
         type: 'object',
         default: {},
+        propertyNames: { not: { const: '__proto__' } },
         additionalProperties: { $ref: '#/$defs/policyRule' },
       },
     },
     additionalProperties: true,
     $comment:
-      'The v1 runtime strips unknown top-level and policy-rule fields for legacy compatibility. resultSource and influence are intentionally strict.',
+      'The v1 runtime strips unknown top-level and policy-rule fields for legacy compatibility. conditions, resultSource and influence are strict.',
     $defs: {
       approvalMode: {
         type: 'string',
         enum: approvalModes,
         description:
           'never allows, required queues approval, and deny blocks before dispatch.',
+      },
+      stringCondition: {
+        oneOf: [
+          { type: 'string', pattern: '\\S' },
+          { type: 'array', minItems: 1, items: { type: 'string', pattern: '\\S' } },
+        ],
+      },
+      amountBound: {
+        oneOf: [
+          { type: 'number' },
+          { type: 'string', pattern: '^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$' },
+        ],
+      },
+      amountCondition: {
+        oneOf: [
+          { type: 'number' },
+          {
+            type: 'object',
+            minProperties: 1,
+            properties: {
+              gt: { $ref: '#/$defs/amountBound' },
+              gte: { $ref: '#/$defs/amountBound' },
+              lt: { $ref: '#/$defs/amountBound' },
+              lte: { $ref: '#/$defs/amountBound' },
+              eq: { $ref: '#/$defs/amountBound' },
+            },
+            additionalProperties: false,
+          },
+        ],
+      },
+      conditions: {
+        type: 'object',
+        description: 'All conditions must match adapter-derived context.',
+        properties: {
+          actionId: { $ref: '#/$defs/stringCondition' },
+          amount: { $ref: '#/$defs/amountCondition' },
+          amountThreshold: { $ref: '#/$defs/amountCondition' },
+          approverGroup: { $ref: '#/$defs/stringCondition' },
+          currency: { $ref: '#/$defs/stringCondition' },
+          customerVisible: { type: 'boolean' },
+          operation: { $ref: '#/$defs/stringCondition' },
+          operationKind: { $ref: '#/$defs/stringCondition' },
+          recipientDomain: { $ref: '#/$defs/stringCondition' },
+          risk: { $ref: '#/$defs/stringCondition' },
+          riskKind: { $ref: '#/$defs/stringCondition' },
+        },
+        additionalProperties: false,
       },
       approvers: {
         type: 'object',
@@ -139,12 +192,7 @@ export function buildPolicySchema() {
         properties: {
           approval: { $ref: '#/$defs/approvalMode' },
           approvers: { $ref: '#/$defs/approvers' },
-          conditions: {
-            type: 'object',
-            description:
-              'Typed condition values evaluated against trusted adapter-derived context.',
-            additionalProperties: true,
-          },
+          conditions: { $ref: '#/$defs/conditions' },
           externalExecution: { $ref: '#/$defs/externalExecution' },
           influence: { $ref: '#/$defs/influence' },
           notify: { $ref: '#/$defs/notification' },

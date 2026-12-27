@@ -62,6 +62,65 @@ macOS launcher chooses a free loopback port automatically.
 server port before starting the server-only command. The combined supervisor
 stops both children when either cannot start.
 
+## The demo changed after a rebuild
+
+On first start, the default local, unauthenticated mock Compose service
+copies the bundled policy to `/data/demo.policy.yaml`. Replacing the
+container preserves this copy with the database. Rebuilding the image
+leaves your edits intact. A custom policy path takes precedence.
+
+Inspect the active policy and revision on the local demo with
+`curl -fsSi http://127.0.0.1:8787/v1/policy`. Compare it with
+[the bundled rules](../apps/server/src/policies/default.policy.yaml).
+Use **Policy** to review and save the intended rules. To try the defaults
+without disturbing existing records, start a separate project on a free port
+from the checkout root.
+
+```bash
+ACTIONPROXY_DOCKER_PORT=18787 docker compose -p actionproxy-fresh up --build --detach --wait
+```
+
+Open [the separate demo](http://127.0.0.1:18787/app#/demo). Stop it with
+`docker compose -p actionproxy-fresh down`. Reusing a project name reuses
+its volume. Deleting the volume would erase approvals and audit history.
+
+Saving a policy requires permission to replace the file in its parent
+directory. Mount a writable directory for API edits. For an intentionally
+read-only deployment, update the source policy and restart the gateway.
+
+## A request timed out or the runner stopped
+
+**Pause the runner.** A timeout or a 500 response can arrive after a
+successful effect. If submission lost its response, repeat the original
+request with the same `Idempotency-Key` against the same durable store.
+Investigate a 409 conflict. Changing the key creates a new action.
+Memory-mode retries cannot recover a previous process's state.
+
+Use the tool call ID from the response, runner log or Approvals. For a
+loopback demo run the following in Bash with curl and jq. Substitute your
+call ID and port. Use your authenticated client in a protected deployment.
+
+```bash
+curl -fsS http://127.0.0.1:8787/v1/tool-calls/toolcall_REPLACE_ME | jq '.id, .toolName, .status'
+curl -fsS http://127.0.0.1:8787/v1/tool-calls/toolcall_REPLACE_ME/execution-attempts | jq '.attempts | map(.state)'
+curl -fsSG http://127.0.0.1:8787/v1/audit --data-urlencode toolCallId=toolcall_REPLACE_ME |
+  jq '.events | map(.type)'
+```
+
+| Evidence | Next step |
+| --- | --- |
+| Pending approval and no attempt | Review the request. An expired approval requires a fresh proposal. |
+| Blocked, rejected or failed before dispatch | Resolve the policy or preparation problem before proposing another action. |
+| Reserved attempt | Check whether the original runner is active. A reservation alone does not confirm dispatch. Never take it over. |
+| Dispatched, timed out, unknown outcome or lost consume response | Look up the operation in the provider using its stable ID. Keep the grant and call IDs. Avoid a second invocation. |
+| Provider confirms a result but reporting failed | Retry only the same outcome report for the consumed grant. Investigate conflicting reports. |
+| Succeeded attempt | Reuse the known outcome. Check the receipt and audit history for missing evidence. |
+
+If the records disagree or an audit write failed, keep the runner paused,
+preserve the database and logs, and reconcile them with the provider.
+A valid chain can still be missing events that never reached storage.
+See [storage limits](STORAGE.md#concurrency-contract).
+
 ## SQLite cannot start
 
 Source development requires the `sqlite3` command-line tool when

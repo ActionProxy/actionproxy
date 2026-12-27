@@ -34,6 +34,7 @@ export interface ApprovalNotificationResult {
 }
 
 export interface ApprovalNotifier {
+  hasDefaultChannel?(): Promise<boolean>;
   notifyApprovalRequired(context: ApprovalNotificationRequest): Promise<ApprovalNotificationResult[]>;
   syncApprovalPresentation?(context: ApprovalPresentationRequest): Promise<ApprovalPresentationResult[]>;
 }
@@ -75,6 +76,10 @@ export class ApprovalNotificationFanout implements ApprovalNotifier {
 
   constructor(channels: ApprovalNotificationChannel[]) {
     this.channels = new Map(channels.map((channel) => [channel.channelId, channel]));
+  }
+
+  async hasDefaultChannel(): Promise<boolean> {
+    return (await this.defaultTargets()).length > 0;
   }
 
   async notifyApprovalRequired(context: ApprovalNotificationRequest): Promise<ApprovalNotificationResult[]> {
