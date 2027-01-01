@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "lucide-react": "^1.31.0",
-    "react": "19.2.8",
+    "react": "19.3.1",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
@@ -27,7 +27,7 @@
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.1.0",
     "@testing-library/user-event": "^14.5.2",
-    "@types/react": "19.2.4",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.2.4",
     "@vitejs/plugin-react": "^4.3.3",
     "jsdom": "^30.0.1",
