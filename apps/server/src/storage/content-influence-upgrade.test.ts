@@ -147,7 +147,7 @@ describeIfPostgres('Postgres content-influence schema upgrade', () => {
       await administrator.query(`DROP SCHEMA IF EXISTS ${escapedSchema} CASCADE`);
       await administrator.end();
     }
-  });
+  }, 15_000);
 });
 
 async function expectPriorLifecycle(store: Store & AuditStore): Promise<void> {

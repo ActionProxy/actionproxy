@@ -204,13 +204,13 @@ From the reviewed ActionProxy checkout after the frozen install, pack the
 SDK. The package builds during packing.
 
 ```bash
-corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.2.0.tgz
+corepack pnpm --filter @actionproxy/sdk-js pack --out actionproxy-sdk-js-0.2.1.tgz
 ```
 
 From your application directory, substitute the actual checkout path.
 
 ```bash
-npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.2.0.tgz
+npm install /absolute/path/to/actionproxy/actionproxy-sdk-js-0.2.1.tgz
 ```
 
 Record the source revision and archive digest. A local path needs an

@@ -324,11 +324,12 @@ function refreshRecordView(
     ? reviewedSchemaChange(record.schemaChange)
     : record.schemaChange;
   const schemaReviewNeeded = record.status !== 'dismissed' && schemaChange?.reviewState === 'needs_review';
+  const lostCoverage = record.status === 'resolved' && coverage.status === 'uncovered';
   return {
     ...record,
     coverage,
     schemaChange,
-    status: schemaReviewNeeded
+    status: schemaReviewNeeded || lostCoverage
       ? 'unresolved'
       : options.resolveCovered && coverage.status === 'covered'
         ? 'resolved'

@@ -202,6 +202,25 @@ describe('PolicyDetectorService', () => {
     });
   });
 
+  it('reopens findings when coverage is removed without reopening dismissed tools', async () => {
+    const detector = makeDetector();
+    const observed = { policy, source: 'runtime' as const, workspaceId: 'default' };
+    await detector.observeTool({ ...observed, toolName: 'docs.search' });
+    await detector.observeTool({ ...observed, toolName: 'salesforce.update' });
+    const dismissed = await detector.observeTool({ ...observed, toolName: 'notes.read' });
+    await detector.dismiss(dismissed.id, localAuth(), policy);
+
+    const reduced = { ...policy, tools: {} };
+    await detector.refreshPolicyCoverage(reduced, 'default');
+    const { tools, unresolvedCount } = await detector.list('default', reduced);
+    expect(unresolvedCount).toBe(2);
+    expect(tools.find((tool) => tool.id === dismissed.id)?.status).toBe('dismissed');
+    expect(tools.filter((tool) => tool.status === 'unresolved').map((tool) => tool.toolName).sort()).toEqual([
+      'docs.search',
+      'salesforce.update',
+    ]);
+  });
+
   it('upgrades suggestions to wildcard after three same-prefix uncovered tools', async () => {
     const detector = makeDetector();
     for (const toolName of ['crm.search_accounts', 'crm.lookup_contact', 'crm.list_cases']) {

@@ -211,10 +211,17 @@ async function sendSmtpMail(config: EmailSmtpConfig, message: EmailMessage): Pro
     await smtpCommand(socket, reader, 'DATA', 354);
     socket.write(formatSmtpMessage(message, messageId));
     await reader.expect(250);
-    await smtpCommand(socket, reader, 'QUIT', 221);
+    const quitTimeout = setTimeout(() => socket.destroy(), 1_000);
+    try {
+      await smtpCommand(socket, reader, 'QUIT', 221);
+    } catch {
+      // The server already accepted DATA. A failed QUIT must not invite a duplicate send.
+    } finally {
+      clearTimeout(quitTimeout);
+    }
     return messageId;
   } finally {
-    socket.end();
+    socket.destroy();
   }
 }
 
@@ -223,6 +230,8 @@ function connectSmtp(config: EmailSmtpConfig): Promise<Socket> {
     const socket = config.secure
       ? tls.connect({ host: config.host, port: config.port }, () => resolve(socket))
       : net.connect({ host: config.host, port: config.port }, () => resolve(socket));
+    const timeout = setTimeout(() => socket.destroy(new Error('SMTP delivery timed out.')), 30_000);
+    socket.once('close', () => clearTimeout(timeout));
     socket.once('error', reject);
   });
 }
@@ -233,7 +242,7 @@ async function smtpCommand(socket: Socket, reader: SmtpReader, command: string, 
 }
 
 function formatSmtpMessage(message: EmailMessage, messageId: string): string {
-  const body = message.text.replaceAll('\n.', '\n..');
+  const body = message.text.replace(/\r\n?|\n/g, '\r\n').replace(/(^|\r\n)\./g, '$1..');
   return [
     `From: ${message.from}`,
     `To: ${message.to}`,
@@ -251,11 +260,15 @@ class SmtpReader {
   private buffer = '';
   private readonly waiting: Array<() => void> = [];
 
-  constructor(socket: Socket) {
+  constructor(private readonly socket: Socket) {
+    const wakeReaders = () => {
+      for (const notify of this.waiting.splice(0)) notify();
+    };
     socket.on('data', (chunk) => {
       this.buffer += Buffer.from(chunk).toString('utf8');
-      for (const notify of this.waiting.splice(0)) notify();
+      wakeReaders();
     });
+    socket.once('close', wakeReaders);
   }
 
   async expect(expectedCode: number): Promise<void> {
@@ -269,6 +282,8 @@ class SmtpReader {
     while (true) {
       const parsed = this.tryReadResponse();
       if (parsed) return parsed;
+      if (this.socket.errored) throw this.socket.errored;
+      if (this.socket.destroyed) throw new Error('SMTP connection closed before a complete response.');
       await new Promise<void>((resolve) => this.waiting.push(resolve));
     }
   }

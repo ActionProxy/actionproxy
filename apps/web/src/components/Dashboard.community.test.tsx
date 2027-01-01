@@ -8,7 +8,13 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApprovalRecord, DashboardData, ToolCallRecord } from "../types";
+import type {
+  ApprovalChannelStatus,
+  ApprovalRecord,
+  DashboardData,
+  ToolCallRecord,
+  ToolIntegrationStatus,
+} from "../types";
 import { Dashboard } from "./Dashboard";
 
 afterEach(() => {
@@ -17,6 +23,244 @@ afterEach(() => {
   window.location.hash = "#/";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("Community mock tool settings", () => {
+  const docs: ToolIntegrationStatus = {
+    description: "Local search",
+    displayName: "Docs",
+    enabled: false,
+    fields: [{ key: "owner", label: "Owner", value: "Support" }],
+    id: "docs",
+    mode: "mock",
+    name: "Docs",
+    status: "partial",
+    tools: ["docs.search"],
+  };
+
+  const enabledDocs: ToolIntegrationStatus = {
+    ...docs,
+    enabled: true,
+    status: "ready",
+  };
+
+  const jira: ToolIntegrationStatus = {
+    ...docs,
+    id: "jira",
+    name: "Jira",
+    displayName: "Jira",
+    description: "Local issues",
+    fields: [],
+    status: "disabled",
+    tools: ["jira.create_issue"],
+  };
+
+  function settings(tool: ToolIntegrationStatus, onRefresh: () => void) {
+    return (
+      <Dashboard
+        data={{
+          ...data,
+          integrations: { mcpWrapper: { profiles: [] }, tools: [jira, tool] },
+        }}
+        loading={false}
+        onRefresh={onRefresh}
+      />
+    );
+  }
+
+  it("keeps the last saved toggle while the dashboard refresh is pending", async () => {
+    window.location.hash = "#/integrations";
+    const user = userEvent.setup();
+    let finishRefresh!: () => void;
+    const pending = new Promise<void>((resolve) => (finishRefresh = resolve));
+    const onRefresh = vi.fn(() => pending);
+    vi.stubGlobal("fetch", async () => jsonResponse({ integration: docs }));
+    render(settings(enabledDocs, onRefresh));
+    await user.click(screen.getByText("Local mock demo tools"));
+    const toggle = screen.getByLabelText("Enable Docs");
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: "Save Docs" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+    try {
+      expect(toggle).not.toBeChecked();
+      await user.clear(screen.getByLabelText("Docs Owner"));
+      expect(toggle).not.toBeChecked();
+    } finally {
+      finishRefresh();
+    }
+  });
+
+  it("blocks duplicate saves for only the pending card and keeps later edits", async () => {
+    window.location.hash = "#/integrations";
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    let reply!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (reply = resolve));
+    const fetchMock = vi.fn(() => pending);
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerender } = render(settings(enabledDocs, onRefresh));
+    await user.click(screen.getByText("Local mock demo tools"));
+    await user.click(screen.getByLabelText("Enable Docs"));
+    const save = screen.getByRole("button", { name: "Save Docs" });
+    await user.click(save);
+    await user.click(save);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(save).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save Jira" })).toBeEnabled();
+    const owner = screen.getByLabelText("Docs Owner");
+    await user.type(owner, " draft");
+    reply(jsonResponse({ integration: docs }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(owner).toHaveValue("Support draft");
+    rerender(settings(docs, onRefresh));
+    expect(owner).toHaveValue("Support draft");
+    expect(screen.queryByText(/Docs setup saved/)).toBeNull();
+  });
+
+  it("uses legacy tools only when the local mock catalog is absent", async () => {
+    window.location.hash = "#/integrations";
+    const legacy = { mcpWrapper: { profiles: [] }, tools: [docs] };
+    const { rerender } = render(
+      <Dashboard
+        data={{ ...data, integrations: legacy }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByText("Local mock demo tools"));
+    expect(screen.getByText("docs.search")).toBeVisible();
+    expect(screen.getByText("Partial")).toBeVisible();
+    rerender(
+      <Dashboard
+        data={{ ...data, integrations: { ...legacy, localDemoTools: [] } }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText("No local mock demo tools are available."),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Save Docs" })).toBeNull();
+  });
+
+  it("lets operators dismiss a failed save without losing edits or replaying the request", async () => {
+    window.location.hash = "#/integrations";
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ message: "Settings store unavailable" }),
+          {
+            status: 503,
+          },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(settings(docs, onRefresh));
+    await user.click(screen.getByText("Local mock demo tools"));
+    await user.type(screen.getByLabelText("Docs display name"), " draft");
+    await user.click(screen.getByRole("button", { name: "Save Docs" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Settings store unavailable");
+    await user.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save Docs" })).toBeEnabled();
+    expect(screen.getByLabelText("Docs display name")).toHaveValue(
+      "Docs draft",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it("counts only ready channels and updates the overview for multiple channels", () => {
+    window.location.hash = "#/";
+    const web: ApprovalChannelStatus = {
+      default: true,
+      description: "Local approvals",
+      displayName: "Web UI",
+      enabled: true,
+      id: "web.default",
+      provider: "web",
+      status: "ready",
+    };
+    const dashboard = (status: ApprovalChannelStatus["status"]) => (
+      <Dashboard
+        data={{
+          ...data,
+          integrations: {
+            mcpWrapper: { profiles: [] },
+            tools: [],
+            approvalChannels: {
+              items: [
+                web,
+                { ...web, id: "email.default", provider: "email", status },
+              ],
+            },
+          },
+        }}
+        loading={false}
+        onRefresh={vi.fn()}
+      />
+    );
+    const { rerender } = render(dashboard("partial"));
+    const link = screen.getByRole("link", { name: /Approval channels/ });
+    expect(link).toHaveTextContent("1 channel ready.");
+    rerender(dashboard("ready"));
+    expect(link).toHaveTextContent("2 channels ready.");
+  });
+
+  it("refreshes clean cards while keeping other drafts and saving the latest values", async () => {
+    window.location.hash = "#/integrations";
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    const dashboard = (displayName: string) =>
+      settings({ ...docs, displayName }, onRefresh);
+    const { rerender } = render(dashboard("Original"));
+    await user.click(screen.getByText("Local mock demo tools"));
+    const label = screen.getByLabelText("Docs display name");
+    await user.type(screen.getByLabelText("Jira display name"), " draft");
+    rerender(dashboard("Knowledge base"));
+    expect(label).toHaveValue("Knowledge base");
+    expect(screen.getByLabelText("Jira display name")).toHaveValue(
+      "Jira draft",
+    );
+    await user.click(screen.getByLabelText("Enable Docs"));
+    await user.type(screen.getByLabelText("Docs Owner"), " team ");
+    rerender(dashboard("Snapshot from another operator"));
+    expect(label).toHaveValue("Knowledge base");
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({
+        integration: {
+          ...docs,
+          enabled: true,
+          displayName: "Knowledge base",
+          fields: [{ key: "owner", label: "Owner", value: "Support team" }],
+          status: "ready",
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await user.click(screen.getByRole("button", { name: "Save Docs" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "/v1/integrations/tools/docs",
+      expect.objectContaining({ method: "PUT" }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      displayName: "Knowledge base",
+      enabled: true,
+      values: { owner: "Support team " },
+    });
+    expect(screen.getByLabelText("Docs Owner")).toHaveValue("Support team");
+    expect(screen.getByLabelText("Jira display name")).toHaveValue(
+      "Jira draft",
+    );
+    expect(screen.getByText(/Docs setup saved/)).toBeVisible();
+    await user.click(screen.getByLabelText("Enable Jira"));
+    expect(screen.queryByText(/Docs setup saved/)).toBeNull();
+  });
 });
 
 describe("fixed Community dashboard", () => {
@@ -90,7 +334,10 @@ describe("fixed Community dashboard", () => {
     );
     expect(
       screen.getByRole("link", { name: "SHA-256 checksum" }),
-    ).toHaveAttribute("href", "https://actionproxy.com/examples/approved-file.sha256");
+    ).toHaveAttribute(
+      "href",
+      "https://actionproxy.com/examples/approved-file.sha256",
+    );
     expect(
       screen.getByRole("link", { name: /JavaScript and HTTP adoption guide/ }),
     ).toHaveAttribute(
@@ -687,10 +934,11 @@ describe("fixed Community dashboard", () => {
         sessionStartedAt.getTime() + (index + 1) * 1_000,
       ).toISOString(),
     }));
+    let checked = 24;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/v1/audit/verify")
-        return jsonResponse({ checked: 24, errors: [], valid: true });
+        return jsonResponse({ checked, errors: [], valid: true });
       return jsonResponse({
         approvalTimeoutMs: 300_000,
         checks: [
@@ -716,32 +964,29 @@ describe("fixed Community dashboard", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     window.location.hash = `#/demo?journey=chatgpt&session=${sessionId}`;
-    render(
+    const proof = (calls: typeof proofCalls) => (
       <Dashboard
         data={{
           ...data,
           auditEvents: [
-            auditEvent("audit_search_policy", "policy.allow", "proof_call_0"),
-            auditEvent("audit_search", "tool_call.executed", "proof_call_0"),
+            auditEvent("audit_search_policy", "policy.allow", calls[0]!.id),
+            auditEvent("audit_search", "tool_call.executed", calls[0]!.id),
             auditEvent(
               "audit_email_policy",
               "policy.require_approval",
-              "proof_call_1",
+              calls[1]!.id,
             ),
-            auditEvent(
-              "audit_email_created",
-              "approval.created",
-              "proof_call_1",
-            ),
-            auditEvent("audit_email", "approval.rejected", "proof_call_1"),
-            auditEvent("audit_delete", "policy.deny", "proof_call_2"),
+            auditEvent("audit_email_created", "approval.created", calls[1]!.id),
+            auditEvent("audit_email", "approval.rejected", calls[1]!.id),
+            auditEvent("audit_delete", "policy.deny", calls[2]!.id),
           ],
-          toolCalls: proofCalls,
+          toolCalls: calls,
         }}
         loading={false}
         onRefresh={vi.fn()}
-      />,
+      />
     );
+    const { rerender } = render(proof(proofCalls));
 
     expect(
       await screen.findByRole("heading", {
@@ -761,9 +1006,18 @@ describe("fixed Community dashboard", () => {
     expect(
       screen.getByText(/ChatGPT may show its own confirmation/u),
     ).toHaveTextContent("separate from the ActionProxy policy decision");
+    vi.stubGlobal("navigator", {});
     await user.click(
       screen.getByRole("button", { name: "Copy sanitized proof" }),
     );
+    expect(screen.getByRole("alert")).toHaveTextContent(/copy.*manually/i);
+    expect(screen.queryByText("Proof copied")).toBeNull();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await user.click(
+      screen.getByRole("button", { name: "Copy sanitized proof" }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Proof copied")).toBeVisible();
     expect(writeText).toHaveBeenCalledWith(
       expect.stringContaining("ActionProxy Quickstart MCP proof (local)"),
     );
@@ -777,6 +1031,25 @@ describe("fixed Community dashboard", () => {
       }),
     ).not.toBeInTheDocument();
     expect(screen.getByText("0/3 complete")).toBeInTheDocument();
+
+    checked = 30;
+    rerender(
+      proof(
+        proofCalls.map((call, index) => ({
+          ...call,
+          id: `next_call_${index}`,
+          createdAt: new Date(Date.now() + (index + 1) * 1000).toISOString(),
+        })),
+      ),
+    );
+    await screen.findByText("Start a new proof");
+    expect(screen.queryByText("Proof copied")).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Copy sanitized proof" }),
+    );
+    expect(writeText).toHaveBeenLastCalledWith(
+      expect.stringContaining("30 events checked"),
+    );
   });
 
   it("keeps a paused effect prominent and returns its reviewer to Quickstart", () => {
@@ -1167,7 +1440,11 @@ describe("fixed Community dashboard", () => {
     expect(screen.queryByText("customer@example.com")).toBeNull();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
-    for (const value of ['{"amount":[1e999]}', '{"id":9007199254740993}', '{"amount":1e-999}']) {
+    for (const value of [
+      '{"amount":[1e999]}',
+      '{"id":9007199254740993}',
+      '{"amount":1e-999}',
+    ]) {
       fireEvent.change(editor, { target: { value } });
       expect(screen.getByRole("alert")).toHaveTextContent("out of range");
       expect(screen.getByRole("button", { name: /Approve/ })).toBeDisabled();

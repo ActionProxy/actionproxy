@@ -32,6 +32,7 @@ test('Postgres release invocation is serial, explicit, and machine-reportable', 
     'vitest.config.ts',
   ]);
   assert.ok(args.includes('--no-file-parallelism'));
+  assert.ok(args.includes('--reporter=default'), 'show failing tests before removing the temporary report');
   assert.ok(args.includes('--reporter=json'));
   assert.ok(args.includes('--outputFile=/tmp/report.json'));
   for (const file of postgresReleaseTestFiles) assert.ok(args.includes(file));

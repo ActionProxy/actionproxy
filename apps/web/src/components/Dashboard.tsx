@@ -54,6 +54,7 @@ import {
   fetchToolCall,
   rejectApproval,
 } from "../lib/actionproxy-client";
+import { parseJsonObject } from "../strict-json";
 import { AgentDemoPanel, hasLocalProof } from "./AgentDemoPanel";
 import { PolicyEditor } from "./PolicyEditor";
 import { ToolIntegrationsCard } from "./ToolIntegrationsCard";
@@ -342,13 +343,23 @@ export function Dashboard({
             )}
             {error ?? actionError}
           </span>
-          <button
-            className="secondary"
-            type="button"
-            onClick={() => void onRefresh()}
-          >
-            <RefreshCw size={16} aria-hidden="true" /> Retry
-          </button>
+          {error ? (
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => void onRefresh()}
+            >
+              <RefreshCw size={16} aria-hidden="true" /> Retry
+            </button>
+          ) : (
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => setActionError(null)}
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       )}
 
@@ -365,7 +376,7 @@ export function Dashboard({
           key={route.id}
           data={data}
           id={route.id}
-          onAction={runAction}
+          onRefresh={onRefresh}
           returnTarget={route.returnTarget}
         />
       )}
@@ -699,7 +710,7 @@ function Overview({
               label="Approval channels"
               description={
                 readyChannels
-                  ? `${readyChannels} channel ready.`
+                  ? `${readyChannels} ${readyChannels === 1 ? "channel" : "channels"} ready.`
                   : "The web queue is built in; external channels are optional."
               }
               tone={readyChannels ? "complete" : "recommended"}
@@ -843,12 +854,12 @@ function Approvals({ data }: { data: DashboardData }) {
 function ApprovalDetail({
   data,
   id,
-  onAction,
+  onRefresh,
   returnTarget,
 }: {
   data: DashboardData;
   id: string;
-  onAction: (action: () => Promise<void>) => Promise<void>;
+  onRefresh: DashboardProps["onRefresh"];
   returnTarget?: QuickstartReturnTarget;
 }) {
   const listed = data.pendingApprovals.find((approval) => approval.id === id);
@@ -857,6 +868,7 @@ function ApprovalDetail({
     toolCall: ToolCallRecord;
   } | null>(null);
   const [review, setReview] = useState<ApprovalReview | null>(null);
+  const [reviewDeadline, setReviewDeadline] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reviewLoading, setReviewLoading] = useState(true);
   const approval = record?.approval ?? listed;
@@ -914,10 +926,21 @@ function ApprovalDetail({
     !isTunnelCall(toolCall);
   const changedElsewhere =
     pending && liveCall && liveCall.status !== "pending_approval";
+  const stale =
+    review?.freshness.state === "stale" ||
+    (pending && Date.now() >= reviewDeadline);
+  useEffect(() => {
+    if (!pending || !review || stale) return;
+    const timer = window.setTimeout(
+      () => setReviewDeadline(0),
+      Math.max(0, reviewDeadline - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [pending, review, reviewDeadline, stale]);
   const decisionsDisabled =
     !pending ||
     !review ||
-    review.freshness.state === "stale" ||
+    stale ||
     Boolean(changedElsewhere) ||
     reviewLoading ||
     busy ||
@@ -932,6 +955,7 @@ function ApprovalDetail({
 
   const loadReview = useCallback(async () => {
     const request = ++loadId.current;
+    const startedAt = Date.now();
     setReviewLoading(true);
     setLoadError(null);
     setReview(null);
@@ -946,6 +970,11 @@ function ApprovalDetail({
       ) {
         throw new Error("The gateway returned a mismatched approval review.");
       }
+      // Use the gateway's freshness window, even if local wall time differs.
+      const ttl =
+        Date.parse(next.freshness.expiresAt) -
+        Date.parse(next.freshness.renderedAt);
+      setReviewDeadline(ttl > 0 ? startedAt + ttl : 0);
       setRecord(next);
       setReview(next);
       return next;
@@ -1022,13 +1051,17 @@ function ApprovalDetail({
   async function decide(choice: "approve" | "reject") {
     if (!approval || !review || decisionsDisabled || review.approval.id !== id)
       return;
+    // A resumed tab can receive a click before its timer runs.
+    if (Date.now() >= reviewDeadline) {
+      setReviewDeadline(0);
+      return;
+    }
     if (choice === "reject" && !reason.trim()) return;
     if (choice === "approve" && (!parsedInput.ok || decisionState !== "idle"))
       return;
     setDecisionState(choice === "approve" ? "approving" : "rejecting");
     setLoadError(null);
-    let submitted = false;
-    await onAction(async () => {
+    try {
       const result =
         choice === "approve"
           ? await approveApproval(id, {
@@ -1043,21 +1076,23 @@ function ApprovalDetail({
               reason: reason.trim(),
               rejectedBy: actor,
             });
-      submitted = true;
       setRecord(result);
       setDecisionSubmitted(true);
-    });
-    if (!submitted) {
+    } catch (caught) {
+      // A response can be lost after commit. Reconcile before offering a retry.
       const reconciled = await loadReview();
       if (reconciled?.approval.status === "pending") {
+        const message =
+          caught instanceof Error ? caught.message : String(caught);
         setLoadError(
-          "The proposal is still pending. Review it before trying again.",
+          `${message} The proposal is still pending. Review it before trying again.`,
         );
         setDecisionState(choice === "reject" ? "composing_rejection" : "idle");
         return;
       }
     }
     setDecisionState("idle");
+    await onRefresh();
   }
 
   useEffect(() => {
@@ -1197,14 +1232,14 @@ function ApprovalDetail({
           Agent rationale (untrusted): {toolCall.reason}
         </small>
       </section>
-      {review && review.freshness.state !== "fresh" && (
+      {review && (stale || review.freshness.state !== "fresh") && (
         <div
-          className={`approval-freshness ${review.freshness.state}`}
-          role={review.freshness.state === "stale" ? "alert" : "status"}
+          className={`approval-freshness ${stale ? "stale" : "warning"}`}
+          role={stale ? "alert" : "status"}
         >
           <div>
             <strong>
-              {review.freshness.state === "stale"
+              {stale
                 ? "This review is stale. Decisions are disabled."
                 : "Review conditions changed—check these warnings."}
             </strong>
@@ -1698,7 +1733,9 @@ function AuditLog({ events }: { events: AuditEvent[] }) {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const search = query.trim();
-  const selectedId = events.find((event) => event.toolCallId === search)?.toolCallId;
+  const selectedId = events.find(
+    (event) => event.toolCallId === search,
+  )?.toolCallId;
   const canExport = !search || Boolean(selectedId);
   async function exportEvents(format: "json" | "siem") {
     setExporting(true);
@@ -2166,6 +2203,24 @@ const chatGptProofStartStoragePrefix =
 const adminAccessRequest =
   "I’m testing ActionProxy locally with OpenAI Secure MCP Tunnel. Please allow developer mode in the target ChatGPT workspace, grant my Platform account Tunnels Read + Use, and associate the test tunnel with that workspace. The demonstration exposes only three simulated tools and connects no production systems.";
 
+function useClipboardCopy() {
+  const [copied, setCopied] = useState<string | null>("");
+  const latest = useRef(0);
+  async function copy(id: string, value: string) {
+    const request = ++latest.current;
+    try {
+      await navigator.clipboard.writeText(value);
+      if (request !== latest.current) return false;
+      setCopied(id);
+      return true;
+    } catch {
+      if (request === latest.current) setCopied(null);
+      return false;
+    }
+  }
+  return { copied, copy };
+}
+
 function ChatGptTunnelPanel({
   data,
   onRefresh,
@@ -2176,7 +2231,7 @@ function ChatGptTunnelPanel({
   sessionId?: string;
 }) {
   const [tunnelId, setTunnelId] = useState("");
-  const [copied, setCopied] = useState("");
+  const { copied, copy } = useClipboardCopy();
   const [auditVerified, setAuditVerified] = useState(false);
   const [attemptedPrompt, setAttemptedPrompt] = useState<{
     index: number;
@@ -2311,12 +2366,8 @@ function ChatGptTunnelPanel({
     return () => window.clearTimeout(timeout);
   }, [attemptedPrompt, search?.id, email?.id, deletion?.id]);
 
-  async function copy(id: string, value: string) {
-    await navigator.clipboard?.writeText(value);
-    setCopied(id);
-  }
   async function copyPrompt(index: number, label: string, prompt: string) {
-    await copy(label, prompt);
+    if (!(await copy(label, prompt))) return;
     setRecoveryIndex(null);
     setAttemptedPrompt({ index, nonce: Date.now() });
   }
@@ -2393,6 +2444,11 @@ function ChatGptTunnelPanel({
         is not a production identity boundary, and the browser never receives
         the tunnel runtime key.
       </p>
+      {copied === null && (
+        <p className="field-error" role="alert">
+          Clipboard unavailable. Select the text and copy it manually.
+        </p>
+      )}
       <QuickstartStepper
         auditVerified={auditVerified}
         completedCalls={
@@ -2499,10 +2555,12 @@ function ChatGptTunnelPanel({
                 <button
                   className="secondary"
                   disabled={!command}
-                  onClick={() => void copy("command", command)}
+                  onClick={() => void copy(command, command)}
                   type="button"
                 >
-                  {copied === "command" ? "Copied" : "Copy manual command"}
+                  {command && copied === command
+                    ? "Copied"
+                    : "Copy manual command"}
                 </button>
               </div>
             </div>
@@ -2774,6 +2832,7 @@ function ChatGptTunnelPanel({
         />
       )}
       <QuickstartAuditProof
+        key={JSON.stringify([search?.id, email?.id, deletion?.id])}
         chatGptProof={{
           auditInvariantsValid,
           deletion,
@@ -3126,7 +3185,7 @@ function QuickstartAuditProof({
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [proofCopied, setProofCopied] = useState(false);
+  const { copied, copy } = useClipboardCopy();
   const verificationId = useRef(0);
   const verify = useCallback(async () => {
     const request = ++verificationId.current;
@@ -3223,13 +3282,10 @@ function QuickstartAuditProof({
             </a>
             <button
               className="secondary"
-              onClick={() => {
-                void navigator.clipboard?.writeText(sanitizedProof);
-                setProofCopied(true);
-              }}
+              onClick={() => void copy("proof", sanitizedProof)}
               type="button"
             >
-              {proofCopied ? "Proof copied" : "Copy sanitized proof"}
+              {copied === "proof" ? "Proof copied" : "Copy sanitized proof"}
             </button>
             {onStartNewProof ? (
               <button
@@ -3245,6 +3301,12 @@ function QuickstartAuditProof({
               </a>
             )}
           </div>
+          {copied === null && (
+            <div role="alert">
+              Clipboard unavailable. Copy this proof manually.
+              <pre>{sanitizedProof}</pre>
+            </div>
+          )}
           <div className="quickstart-stop-command">
             <span>When finished, stop the local companion:</span>
             <code>./actionproxy stop</code>
@@ -3871,45 +3933,6 @@ function toggleSet(current: Set<string>, value: string) {
   else next.add(value);
   return next;
 }
-function parseJsonObject(
-  source: string,
-): { ok: true; value: JsonObject } | { error: string; ok: false } {
-  try {
-    // JSON.parse keeps only the last value of repeated fields. Each colon
-    // outside a string must correspond to one retained object member.
-    let fields = 0;
-    let quoted = false;
-    for (let i = 0; i < source.length; i++) {
-      if (quoted && source[i] === "\\") i++;
-      else if (source[i] === '"') quoted = !quoted;
-      else if (!quoted && source[i] === ":") fields++;
-    }
-    let outOfRange = false;
-    const value = JSON.parse(
-      source,
-      (_key, item: unknown, context?: { source?: string }) => {
-        if (item && typeof item === "object" && !Array.isArray(item))
-          fields -= Object.keys(item).length;
-        if (
-          typeof item === "number" &&
-          (!Number.isFinite(item) ||
-            (Number.isInteger(item) && !Number.isSafeInteger(item)) ||
-            (item === 0 && /^-?[0.]*[1-9]/u.test(context?.source ?? "")))
-        ) outOfRange = true;
-        return item;
-      },
-    ) as unknown;
-    if (fields)
-      return { error: "Input JSON contains duplicate keys.", ok: false };
-    if (outOfRange)
-      return { error: "A number in the input is out of range.", ok: false };
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      return { error: "Input JSON must be an object.", ok: false };
-    return { ok: true, value: value as JsonObject };
-  } catch {
-    return { error: "Input JSON is invalid.", ok: false };
-  }
-}
 function prettyJson(value: unknown) {
   return JSON.stringify(redact(value ?? null), null, 2);
 }
@@ -3977,7 +4000,13 @@ function parseRoute(hash: string): CommunityRoute {
   const [rawPath = "", rawQuery = ""] = normalized.split("?", 2);
   const path = rawPath.replace(/\/$/u, "");
   const query = new URLSearchParams(rawQuery);
-  const parts = path ? path.split("/").map(decodeURIComponent) : [];
+  let parts: string[];
+  try {
+    parts = path ? path.split("/").map(decodeURIComponent) : [];
+  } catch {
+    // A truncated percent escape in a copied link must not break the console.
+    return { name: "notFound", requestedPath: `#/${path}` };
+  }
   if (!parts.length) return { name: "overview" };
   if (parts[0] === "approvals" && parts[1] && parts.length === 2) {
     return {

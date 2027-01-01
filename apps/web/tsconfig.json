@@ -19,10 +19,13 @@
     "src/lib/actionproxy-client.ts",
     "src/lib/api.ts",
     "src/main.tsx",
+    "src/strict-json.ts",
     "src/test-setup.ts",
     "src/types.ts",
     "src/vite-env.d.ts",
     "tests/e2e/community.spec.ts",
+    "tests/e2e/community-*.spec.ts",
+    "tests/e2e/support/community-server.ts",
     "playwright.config.ts",
     "vite.config.ts"
   ]

@@ -7,7 +7,7 @@ import {
   Ticket,
 } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { saveToolIntegration } from "../lib/actionproxy-client";
 import type {
   IntegrationStatus,
@@ -39,16 +39,22 @@ export function ToolIntegrationsCard({
   onAction,
   showHeading = true,
 }: ToolIntegrationsCardProps) {
-  const [dirtyIds, setDirtyIds] = useState<Set<ToolIntegrationId>>(new Set());
+  const dirtyRevisions = useRef(new Map<ToolIntegrationId, symbol>());
+  const [savingIds, setSavingIds] = useState<Set<ToolIntegrationId>>(new Set());
   const [feedback, setFeedback] = useState<string | null>(null);
   const [setup, setSetup] = useState<Record<ToolIntegrationId, ToolSetupState>>(
     () => setupFromIntegrations(integrations),
   );
 
   useEffect(() => {
-    if (dirtyIds.size) return;
-    setSetup(setupFromIntegrations(integrations));
-  }, [dirtyIds.size, integrations]);
+    // A draft belongs to one card. Refresh the other cards independently.
+    const dirty = [...dirtyRevisions.current.keys()];
+    setSetup((current) => {
+      const next = setupFromIntegrations(integrations);
+      for (const id of dirty) next[id] = current[id];
+      return next;
+    });
+  }, [integrations]);
 
   const orderedIntegrations = useMemo(
     () =>
@@ -59,34 +65,39 @@ export function ToolIntegrationsCard({
   );
 
   function markDirty(id: ToolIntegrationId) {
-    setDirtyIds((current) => new Set(current).add(id));
+    dirtyRevisions.current.set(id, Symbol());
     setFeedback(null);
   }
 
   async function handleSave(
     event: FormEvent,
-    integration: ToolIntegrationStatus,
+    id: ToolIntegrationId,
+    current: ToolSetupState,
   ) {
     event.preventDefault();
-    const current = setup[integration.id];
+    if (savingIds.has(id)) return;
+    const submittedRevision = dirtyRevisions.current.get(id);
+    setSavingIds((pending) => new Set(pending).add(id));
     await onAction(async () => {
-      const result = await saveToolIntegration(integration.id, {
-        displayName: current.displayName,
-        enabled: current.enabled,
-        values: current.values,
-      });
-      setSetup((existing) => ({
-        ...existing,
-        [integration.id]: setupFromIntegration(result.integration),
-      }));
-      setDirtyIds((existing) => {
-        const next = new Set(existing);
-        next.delete(integration.id);
-        return next;
-      });
-      setFeedback(
-        `${result.integration.name} setup saved. Status: ${statusLabel(result.integration.status)}.`,
-      );
+      try {
+        const { integration } = await saveToolIntegration(id, current);
+        // Never replace a newer draft or label it as saved.
+        if (dirtyRevisions.current.get(id) !== submittedRevision) return;
+        dirtyRevisions.current.delete(id);
+        setSetup((existing) => ({
+          ...existing,
+          [id]: setupFromIntegration(integration),
+        }));
+        setFeedback(
+          `${integration.name} setup saved. Status: ${statusLabel(integration.status)}.`,
+        );
+      } finally {
+        setSavingIds((pending) => {
+          const next = new Set(pending);
+          next.delete(id);
+          return next;
+        });
+      }
     });
   }
 
@@ -137,7 +148,9 @@ export function ToolIntegrationsCard({
             <form
               className="tool-integration-card"
               key={integration.id}
-              onSubmit={(event) => void handleSave(event, integration)}
+              onSubmit={(event) =>
+                void handleSave(event, integration.id, current)
+              }
             >
               <div className="tool-integration-title">
                 <span className="tool-integration-icon">
@@ -222,7 +235,7 @@ export function ToolIntegrationsCard({
                 ))}
               </div>
 
-              <button type="submit">
+              <button disabled={savingIds.has(integration.id)} type="submit">
                 <Check size={18} aria-hidden="true" />
                 Save {integration.name}
               </button>

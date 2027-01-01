@@ -23,7 +23,7 @@ const checkoutMode = process.argv.includes("--checkout");
 const jsonOutput = process.argv.includes("--json");
 const bootstrapMode = process.argv.includes("--bootstrap");
 const approvedRepository = "https://github.com/ActionProxy/actionproxy";
-const approvedReleaseTag = "v0.2.0";
+const approvedReleaseTag = "v0.2.1";
 const verificationReportSchemaVersion = "actionproxy.public-verification.v2";
 const failures = [];
 let verifiedManifest;
@@ -75,6 +75,10 @@ const requiredPaths = [
   "apps/web/src/App.tsx",
   "apps/web/src/community-boundary.test.ts",
   "apps/web/src/components/Dashboard.community.test.tsx",
+  "apps/web/tests/e2e/community-operator.spec.ts",
+  "apps/web/tests/e2e/community-policy.spec.ts",
+  "apps/web/tests/e2e/community-setup.spec.ts",
+  "apps/web/tests/e2e/support/community-server.ts",
   "apps/web/tests/e2e/community.spec.ts",
   "apps/web/tests/e2e/community.spec.ts-snapshots/first-run-approval-waiting-desktop-darwin.png",
   "apps/web/tests/e2e/community.spec.ts-snapshots/first-run-chooser-desktop-darwin.png",
@@ -686,7 +690,7 @@ const reviewedRegistryNarrativeInventory = [
   ],
   [
     "docs/ADOPTING.md",
-    "1ac2e7527e007ed2ba7d5b700a5773b3157321c853b2f5c2f9dd187e1a42ff18",
+    "5c6bba2a42146ce035305e333fb23976ae50c7a36e62316178f916ad01edd678",
     1,
   ],
   [
@@ -711,7 +715,7 @@ const reviewedRegistryNarrativeInventory = [
   ],
   [
     "docs/OSS_TEST_STATUS.md",
-    "f26e69a80c092a272da135a2d1155cd2dd591bacff8f08d6698361e4e276b9a9",
+    "f6e04ccbbe2e66e7408a9af3f89c85a3305ada4ee725de333d5ffea68aabcc05",
     1,
   ],
   [
@@ -751,7 +755,7 @@ const reviewedRegistryNarrativeInventory = [
   ],
   [
     "packages/mcp-wrapper/README.md",
-    "50ed1157c48a178640106ebd15b9fef44eec72daf6ffbe63bdf18a657f47e295",
+    "9d45043bc12cce999a5a03e52392298ad309f158585b8896c698c155d1b2d31e",
     1,
   ],
   [

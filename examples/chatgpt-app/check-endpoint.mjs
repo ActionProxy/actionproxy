@@ -58,7 +58,7 @@ function initializePayload(id) {
     method: 'initialize',
     params: {
       capabilities: {},
-      clientInfo: { name: 'actionproxy-chatgpt-preflight', version: '0.2.0' },
+      clientInfo: { name: 'actionproxy-chatgpt-preflight', version: '0.2.1' },
       protocolVersion: '2025-06-18',
     },
   };

@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "./support/community-server";
 
 interface ToolCallRecord {
   agentId?: string;
@@ -34,10 +39,6 @@ interface AuditRecord {
 interface ExecutionAttemptRecord {
   state: string;
 }
-
-test.beforeEach(async ({ page }) => {
-  await clearDemoState(page);
-});
 
 test("community console exposes only OSS surfaces", async ({ page }) => {
   await expectCommunityRouteMissing(page, "/v1/system/capabilities");
@@ -177,6 +178,74 @@ test("community console exposes only OSS surfaces", async ({ page }) => {
   expect(tunnelSafety.storage).not.toContain("aprt_browser_secret_canary");
 });
 
+async function captureClipboard(page: Page, blockFirst = false) {
+  // Keep the operating system clipboard unchanged, including on local runs.
+  const copies: string[] = [];
+  await page.exposeFunction("captureCopy", (value: string) =>
+    copies.push(value),
+  );
+  await page.addInitScript((blocked) => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        async writeText(value: string) {
+          if (blocked) {
+            blocked = false;
+            throw new DOMException("Clipboard blocked", "NotAllowedError");
+          }
+          await (
+            window as typeof window & {
+              captureCopy(text: string): Promise<void>;
+            }
+          ).captureCopy(value);
+        },
+      },
+    });
+  }, blockFirst);
+  return copies;
+}
+
+test("Quickstart copies the requested command and recovers from blocked clipboard access", async ({
+  page,
+}) => {
+  const copies = await captureClipboard(page, true);
+  await page.goto("/app#/demo?journey=chatgpt");
+  const copy = page.getByRole("button", { name: "Copy first-run command" });
+  await copy.click();
+  await expect(page.getByRole("alert")).toContainText(/copy.*manually/i);
+  await expect(page.getByRole("button", { name: "Copied" })).toHaveCount(0);
+  expect(copies).toEqual([]);
+  await copy.click();
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Copy admin request" }).click();
+  await expect(
+    page.getByRole("button", { name: "Request copied" }),
+  ).toBeVisible();
+  await page.getByText("Manual tunnel setup", { exact: true }).click();
+  const manual = page.getByRole("button", { name: "Copy manual command" });
+  await page.getByLabel("OpenAI tunnel ID").fill("incomplete");
+  await expect(manual).toBeDisabled();
+  const id = "tunnel_0123456789abcdef0123456789abcdef";
+  await page.getByLabel("OpenAI tunnel ID").fill(id);
+  await manual.click();
+  await expect
+    .poll(() => copies)
+    .toEqual([
+      "./actionproxy chatgpt",
+      expect.stringContaining("Tunnels Read + Use"),
+      `corepack pnpm demo:chatgpt:tunnel -- --tunnel-id ${id}`,
+    ]);
+  const next = "tunnel_abcdef0123456789abcdef0123456789";
+  await page.getByLabel("OpenAI tunnel ID").fill(next);
+  await expect(manual).toBeEnabled();
+  await manual.click();
+  await expect
+    .poll(() => copies.at(-1))
+    .toBe(`corepack pnpm demo:chatgpt:tunnel -- --tunnel-id ${next}`);
+  await page.getByLabel("OpenAI tunnel ID").clear();
+  await expect(manual).toBeDisabled();
+});
+
 test("community demo gates approval decisions and records audit evidence", async ({
   page,
 }) => {
@@ -246,14 +315,7 @@ test("community demo gates approval decisions and records audit evidence", async
     ),
   ).toBeNull();
 
-  expect(await fetchExecutionAttempts(page, created.toolCall.id)).toEqual([]);
-  const preApprovalEventTypes = (
-    await fetchAuditEvents(page, created.toolCall.id)
-  ).map((event) => event.type);
-  expect(preApprovalEventTypes).not.toContain("execution.attempt_dispatched");
-  expect(preApprovalEventTypes).not.toContain("execution.attempt_completed");
-  expect(preApprovalEventTypes).not.toContain("receipt.created");
-  expect(preApprovalEventTypes).not.toContain("tool_call.executed");
+  await expectNoExecution(page, created.toolCall.id, "approval.created");
 
   await agentDemo.getByRole("link", { name: "Review this approval" }).click();
   await expect(page).toHaveURL(
@@ -326,7 +388,9 @@ test("community demo gates approval decisions and records audit evidence", async
       name: "Quickstart complete: audit chain verified",
     }),
   ).toBeInViewport();
-  await expect(page.getByText("Approved and executed by the mock tool")).toBeVisible();
+  await expect(
+    page.getByText("Approved and executed by the mock tool"),
+  ).toBeVisible();
   await expect(page.locator('a[href="#/connect"]')).toHaveCount(1);
   await expect(
     page.getByRole("link", { name: "Inspect evidence" }),
@@ -344,6 +408,7 @@ test("community demo gates approval decisions and records audit evidence", async
     toolName: "dangerous.delete_customer",
   });
 
+  await expectNoExecution(page, denied.id, "policy.deny");
   await page.goto("/app#/audit");
   await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
 
@@ -434,6 +499,9 @@ test("the local launcher keeps the completed proof through Audit and the file gu
   await page.goto(`/app#/demo?journey=local&session=${sessionId}`);
   await expect(page.getByText("All 8 setup checks passed")).toBeVisible();
   await expect(page.getByText("Docker Desktop", { exact: true })).toBeHidden();
+  await page.getByText("All 8 setup checks passed").click();
+  await expect(page.getByText("Docker Desktop", { exact: true })).toBeVisible();
+  await page.getByText("All 8 setup checks passed").click();
   const run = page.getByRole("button", { name: "Run guided proof" });
   if ((page.viewportSize()?.width ?? 0) >= 1000) {
     await expect(run).toBeInViewport({ ratio: 1 });
@@ -446,6 +514,28 @@ test("the local launcher keeps the completed proof through Audit and the file gu
     name: "Quickstart complete: audit chain verified",
   });
   await expect(completed).toBeVisible();
+  // Completed calls alone must not retain a green proof after a failed recheck.
+  await page.route(
+    "/v1/audit/verify",
+    (route) =>
+      route.fulfill({
+        json: {
+          valid: false,
+          checked: 1,
+          errors: ["test verification failure"],
+        },
+      }),
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Verify again" }).click();
+  await expect(
+    page.getByRole("heading", { name: /audit verification failed/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Write a file with approval" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry verification" }).click();
+  await expect(completed).toBeVisible();
   await page.getByRole("link", { name: "Inspect evidence" }).click();
   await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
   await page.getByRole("link", { name: /^Quickstart/ }).click();
@@ -455,6 +545,10 @@ test("the local launcher keeps the completed proof through Audit and the file gu
   await expect(page.locator(".first-real-tool pre").first()).toContainText(
     new URL(page.url()).origin,
   );
+  await page.getByText("Try the optional Gmail draft example").click();
+  await expect(
+    page.getByRole("link", { name: /Read the Gmail draft setup/ }),
+  ).toHaveAttribute("href", /google-workspace-mcp-demo\/README\.md$/);
   await page.getByRole("link", { name: "Back to Quickstart" }).click();
   await expect(completed).toBeVisible();
 });
@@ -462,6 +556,8 @@ test("the local launcher keeps the completed proof through Audit and the file gu
 test("deep-linked ChatGPT quickstart scopes progress to its live companion session", async ({
   page,
 }) => {
+  const copies = await captureClipboard(page);
+  await page.clock.install();
   const sessionId = "123e4567-e89b-42d3-a456-426614174000";
   await page.route(`/v1/demo/quickstart/status/${sessionId}`, (route) =>
     route.fulfill({
@@ -499,6 +595,10 @@ test("deep-linked ChatGPT quickstart scopes progress to its live companion sessi
     page.getByRole("heading", { name: "Secure tunnel ready" }),
   ).toBeVisible();
   await expect(page.getByText("0/3 complete")).toBeVisible();
+  await page.getByText("Setup details", { exact: true }).click();
+  await expect(
+    page.getByText("actionproxy-first-run-0123456789"),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Copy allowed search prompt" }),
   ).toBeEnabled();
@@ -513,6 +613,30 @@ test("deep-linked ChatGPT quickstart scopes progress to its live companion sessi
   await expect(
     page.getByRole("link", { name: /Open tunnel health UI/ }),
   ).toHaveAttribute("href", "http://127.0.0.1:4040");
+  const prompt =
+    "Use ActionProxy to search the demo docs for the refund policy.";
+  await page
+    .getByRole("button", { name: "Copy allowed search prompt" })
+    .click();
+  await expect(page.getByText("Listening for docs.search")).toBeVisible();
+  expect(copies).toEqual([prompt]);
+  const recovery = page.getByText(
+    /No allowed search call arrived after 30 seconds/,
+  );
+  await page.clock.fastForward(25_000);
+  await expect(recovery).toHaveCount(0);
+  await page.clock.fastForward(6_000);
+  await expect(recovery).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Check tunnel health" }),
+  ).toHaveAttribute("href", "http://127.0.0.1:4040");
+  await page.getByRole("button", { name: "Copy this prompt again" }).click();
+  await expect(recovery).toHaveCount(0);
+  expect(copies).toEqual([prompt, prompt]);
+  await expect(page.getByText("0/3 complete")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Copy approval-required email prompt" }),
+  ).toBeDisabled();
 });
 
 test("pending approval survives reload and can be rejected without an email effect", async ({
@@ -547,6 +671,7 @@ test("pending approval survives reload and can be rejected without an email effe
   await expect
     .poll(async () => (await fetchToolCall(page, created.toolCall.id)).status)
     .toBe("rejected");
+  await expectNoExecution(page, created.toolCall.id, "approval.rejected");
 
   await page.getByRole("link", { name: "Return now" }).click();
   await expect(page).toHaveURL(/#\/demo\?journey=local&guided=1$/u);
@@ -610,11 +735,13 @@ test("switching approvals through the banner keeps the second mock email intact"
       await preview.evaluate((node) => node.scrollWidth <= node.clientWidth),
     ).toBe(true);
     await page.getByText("Technical details and integrity evidence").click();
+    await expectAccessiblePage(page, "expanded review");
     await page.getByLabel("Approved input JSON").fill('{"to":');
     await expect(
       page.getByRole("button", { name: "Approve exact proposal" }),
     ).toBeDisabled();
     await expect(preview).toHaveCount(0);
+    await expectAccessiblePage(page, "invalid approval input");
     await page.getByRole("button", { name: "Restore original input" }).click();
     await expect(preview).toContainText(String(initial!.originalInput!.bcc));
     await page
@@ -720,10 +847,11 @@ test("the policy editor blocks incomplete and superseded drafts and sends the lo
 test("API failure can be retried and empty gateway states stay actionable", async ({
   page,
 }) => {
-  let failToolCallsOnce = true;
+  // StrictMode can issue two startup reads. Keep the outage in effect until
+  // the reviewer sees it, regardless of which read the app accepts.
+  let offline = true;
   await page.route(/\/v1\/tool-calls\?limit=100$/u, async (route) => {
-    if (failToolCallsOnce) {
-      failToolCallsOnce = false;
+    if (offline) {
       await route.fulfill({
         contentType: "application/json",
         json: { message: "Temporary browser-test outage." },
@@ -738,6 +866,7 @@ test("API failure can be retried and empty gateway states stay actionable", asyn
   await expect(page.getByRole("alert")).toContainText(
     "Temporary browser-test outage.",
   );
+  offline = false;
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.locator(".snapshot-banner.recovered")).toContainText(
@@ -745,7 +874,7 @@ test("API failure can be retried and empty gateway states stay actionable", asyn
   );
   await expect(page.getByText("Local server online")).toBeVisible();
 
-  failToolCallsOnce = true;
+  offline = true;
   await page.getByRole("button", { name: "Refresh gateway data" }).click();
   await expect(page.getByRole("alert")).toContainText(
     "Showing the last successful gateway snapshot",
@@ -753,6 +882,7 @@ test("API failure can be retried and empty gateway states stay actionable", asyn
   await expect(page.getByRole("alert")).toContainText(
     "Temporary browser-test outage.",
   );
+  offline = false;
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.locator(".snapshot-banner.recovered")).toContainText(
@@ -786,7 +916,8 @@ test("API failure can be retried and empty gateway states stay actionable", asyn
 test("corrupt demo progress recovers without retaining gateway payloads", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
+  await page.goto("/app#/");
+  await page.evaluate(() => {
     window.localStorage.setItem("actionproxy.agentDemoRuns.v1", "{not-json");
     window.localStorage.setItem(
       "actionproxy.agentDemoAutoContinue.v1",
@@ -818,6 +949,17 @@ test("corrupt demo progress recovers without retaining gateway payloads", async 
       window.localStorage.getItem("actionproxy.agentDemoAutoContinue.v1"),
     ),
   ).toBeNull();
+  const step = demo
+    .getByRole("article")
+    .filter({ hasText: "Search support policy" });
+  await step.getByText("Proposed input").click();
+  await step.getByText("Gateway response").click();
+  await expect(step.locator("pre")).toHaveCount(2);
+  await expect(step.locator("pre").last()).toContainText("Refund policy");
+  await demo.getByRole("button", { name: "Start a new proof" }).click();
+  await page.reload();
+  await expectStatus(step, "Ready");
+  await expect(step.getByText("Gateway response")).toHaveCount(0);
 });
 
 test("content-influence decisions are explained without rendering downstream hostile output", async ({
@@ -898,29 +1040,63 @@ test("keyboard focus, reduced motion, Axe, and document width meet the Community
     0.01,
   );
 
-  for (const route of [
-    "#/",
-    "#/approvals",
-    "#/authorized",
-    "#/audit",
-    "#/policy",
-    "#/integrations",
-    "#/demo",
-    "#/demo?journey=chatgpt",
-    "#/missing",
-  ]) {
+  for (const [route, heading] of [
+    ["#/", "Control tool calls before they cause side effects"],
+    ["#/approvals", "Pending approvals"],
+    ["#/authorized", "External runner queue"],
+    ["#/audit", "Audit log"],
+    ["#/policy", "Policy"],
+    ["#/integrations", "Approval channels"],
+    ["#/connect", "Connect your first real tool"],
+    ["#/demo", "See ActionProxy control a tool call"],
+    ["#/demo?journey=chatgpt", "Connect ChatGPT"],
+    ["#/missing", "Page not found"],
+  ] as const) {
     await page.goto(`/app${route}`);
-    await expectNoDocumentOverflow(page);
-    const results = await new AxeBuilder({ page }).analyze();
-    const serious = results.violations.filter((violation) =>
-      ["serious", "critical"].includes(violation.impact ?? ""),
-    );
-    expect(
-      serious,
-      `${route}: ${serious.map((violation) => violation.id).join(", ")}`,
-    ).toEqual([]);
+    await expect(
+      page.getByRole("heading", { name: heading, exact: true }),
+    ).toBeVisible();
+    if (route === "#/integrations") {
+      await page
+        .locator("summary")
+        .filter({ hasText: "Local mock demo tools" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "Save Docs" }),
+      ).toBeVisible();
+    }
+    if (route === "#/connect") {
+      const download = page.getByRole("link", {
+        name: "Download the approved-file example",
+      });
+      await expect(download).toHaveAttribute(
+        "href",
+        "https://actionproxy.com/examples/approved-file.tar.gz",
+      );
+      if (page.viewportSize()?.width === 320) {
+        await download.scrollIntoViewIfNeeded();
+        const path = test.info().outputPath("mobile-connect.png");
+        await page.screenshot({ path, animations: "disabled" });
+        await test
+          .info()
+          .attach("mobile-connect", { path, contentType: "image/png" });
+      }
+    }
+    await expectAccessiblePage(page, route);
   }
 });
+
+async function expectAccessiblePage(page: Page, route: string) {
+  await expectNoDocumentOverflow(page);
+  const results = await new AxeBuilder({ page }).analyze();
+  const serious = results.violations.filter((violation) =>
+    ["serious", "critical"].includes(violation.impact ?? ""),
+  );
+  expect(
+    serious,
+    `${route}: ${serious.map((violation) => violation.id).join(", ")}`,
+  ).toEqual([]);
+}
 
 test("first-run visual states remain reviewable", async ({
   page,
@@ -1066,17 +1242,6 @@ async function expectCommunityRouteMissing(
   expect(response.status(), `${route} must not exist in Community`).toBe(404);
 }
 
-async function clearDemoState(page: Page): Promise<void> {
-  // Playwright creates an isolated context for each test. Navigate once so the
-  // origin exists, then clear this test's state directly; addInitScript would
-  // run again on reload and erase the persistence behavior under test.
-  await page.goto("/app#/");
-  await page.evaluate(() => {
-    window.localStorage.removeItem("actionproxy.agentDemoRuns.v1");
-    window.localStorage.removeItem("actionproxy.agentDemoAutoContinue.v1");
-  });
-}
-
 async function expectStatus(step: Locator, status: string): Promise<void> {
   await expect(
     step.locator(".agent-status").getByText(status, { exact: true }),
@@ -1097,6 +1262,17 @@ async function fetchToolCall(
   const response = await page.request.get(`/v1/tool-calls/${toolCallId}`);
   expect(response.ok()).toBeTruthy();
   return (await response.json()) as ToolCallRecord;
+}
+
+async function expectNoExecution(page: Page, id: string, decision: string) {
+  expect(await fetchExecutionAttempts(page, id)).toEqual([]);
+  const types = (await fetchAuditEvents(page, id)).map((event) => event.type);
+  expect(types).toContain(decision);
+  expect(
+    types.filter((type) =>
+      /^(execution[._]|receipt\.|tool_call\.executed)/.test(type),
+    ),
+  ).toEqual([]);
 }
 
 async function fetchExecutionAttempts(

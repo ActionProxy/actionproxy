@@ -208,7 +208,7 @@ function initializeMessage(id) {
     method: 'initialize',
     params: {
       capabilities: {},
-      clientInfo: { name: 'actionproxy-chatgpt-local-smoke', version: '0.2.0' },
+      clientInfo: { name: 'actionproxy-chatgpt-local-smoke', version: '0.2.1' },
       protocolVersion: proposedProtocolVersion,
     },
   };

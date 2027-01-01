@@ -1,6 +1,6 @@
 {
   "name": "@actionproxy/web",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -13,8 +13,8 @@
     "lint": "tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "test": "vitest run --no-file-parallelism",
-    "test:e2e": "playwright test community.spec.ts",
-    "test:e2e:community": "playwright test community.spec.ts"
+    "test:e2e": "playwright test",
+    "test:e2e:community": "playwright test"
   },
   "dependencies": {
     "lucide-react": "^1.31.0",
