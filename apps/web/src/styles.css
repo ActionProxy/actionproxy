@@ -6,6 +6,11 @@
   padding-left: 0.5rem;
   margin-block: 1.75rem;
 }
+.first-tool-steps .button-link {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
 .first-tool-steps pre {
   padding: 1rem;
   color: var(--ink);

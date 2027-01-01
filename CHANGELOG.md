@@ -2,6 +2,29 @@
 
 All notable public changes to ActionProxy are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.1
+
+### Fixed
+
+- Expire stale reviews even after a suspended tab resumes. Reconcile a
+  lost decision response before offering a retry and keep unsent feedback.
+- Discard obsolete policy simulations, reject ambiguous JSON and preserve
+  unsaved tool settings during refresh. Reopen resolved findings when a
+  tool loses coverage. Explicit dismissals still apply.
+- Normalize SMTP line endings and escape leading dots. Bound delivery waits
+  and keep an accepted message marked as sent if the final QUIT fails.
+- Recover from malformed review links, show clipboard failures and wrap
+  the download link on narrow screens.
+
+### Tests
+
+- Exercise the Community console at four widths, including concurrent
+  decisions, policy changes, filtered audit downloads and a resumed SDK
+  file write. Verify receipt repair after restart and SMTP behavior on a
+  loopback server.
+
+This Community source update preserves the HTTP contract and storage schema.
+
 ## 0.2.0
 
 ### Upgrade notes

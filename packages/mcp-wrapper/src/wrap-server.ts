@@ -623,7 +623,7 @@ export class StdioMcpClient implements DownstreamMcpClient {
     try {
       await peer.request('initialize', {
         capabilities: {},
-        clientInfo: { name: 'actionproxy-mcp-wrapper', version: '0.2.0' },
+        clientInfo: { name: 'actionproxy-mcp-wrapper', version: '0.2.1' },
         protocolVersion: '2025-06-18',
       }, { timeoutMs: config.requestTimeoutMs ?? DEFAULT_DOWNSTREAM_REQUEST_TIMEOUT_MS });
       peer.notify('notifications/initialized', {});
@@ -700,7 +700,7 @@ export class McpJsonRpcServer {
         return response(message.id, {
           capabilities: { tools: {} },
           protocolVersion: '2025-06-18',
-          serverInfo: { name: 'actionproxy-mcp-wrapper', version: '0.2.0' },
+          serverInfo: { name: 'actionproxy-mcp-wrapper', version: '0.2.1' },
         });
       }
 

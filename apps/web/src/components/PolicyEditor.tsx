@@ -28,9 +28,9 @@ import type {
   PolicyFile,
   PolicyRule,
   PolicySummary,
-  JsonObject,
 } from "../types";
 import { savePolicy, simulatePolicy } from "../lib/actionproxy-client";
+import { parseJsonObject } from "../strict-json";
 
 interface PolicyEditorProps {
   approvers?: ApproverDirectoryResponse | null;
@@ -167,23 +167,6 @@ const fallbackPolicyCategory: PolicyCategory = {
   title: "Other tools",
 };
 
-function validateJsonObject(
-  source: string,
-):
-  | { error?: string; ok: true; value?: JsonObject }
-  | { error: string; ok: false } {
-  if (!source.trim()) return { ok: true };
-  try {
-    const parsed = JSON.parse(source) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { error: "JSON must be an object.", ok: false };
-    }
-    return { ok: true, value: parsed as JsonObject };
-  } catch {
-    return { error: "JSON is invalid.", ok: false };
-  }
-}
-
 function prettyJson(value: unknown): string {
   return JSON.stringify(redactSecretLikeValues(value ?? null), null, 2);
 }
@@ -223,13 +206,19 @@ export function PolicyEditor({
   const [baseFile, setBaseFile] = useState(policyFile);
   const [baseRevision, setBaseRevision] = useState(policyRevision);
   const [saving, setSaving] = useState(false);
-  const current = Boolean(
+  const [savedChange, setSavedChange] = useState(false);
+  const matchesBase = Boolean(
     policyFile &&
     baseFile &&
     policyRevision !== null &&
     baseRevision === policyRevision &&
     JSON.stringify(baseFile) === JSON.stringify(policyFile),
   );
+  // Polling can replace the snapshot object during PUT without changing its
+  // revision. Keep the accepted change until a fresh full policy arrives.
+  const awaitingRefresh =
+    savedChange && (!policyFile || policyRevision === null || matchesBase);
+  const current = matchesBase && !awaitingRefresh;
   const [activeEditor, setActiveEditor] = useState<PolicyEditTarget | null>(
     null,
   );
@@ -244,13 +233,23 @@ export function PolicyEditor({
   const [version, setVersion] = useState(sourcePolicy?.version ?? 1);
 
   useEffect(() => {
-    if (dirty || activeEditor || !sourcePolicy) return;
+    if (saving || awaitingRefresh || dirty || activeEditor || !sourcePolicy)
+      return;
+    setSavedChange(false);
     setBaseFile(policyFile);
     setBaseRevision(policyRevision);
     setDefaultRule(editableRule("default", sourcePolicy.default));
     setRules(policyToRows(sourcePolicy));
     setVersion(sourcePolicy.version);
-  }, [activeEditor, dirty, policyFile, policyRevision, sourcePolicy]);
+  }, [
+    activeEditor,
+    awaitingRefresh,
+    dirty,
+    policyFile,
+    policyRevision,
+    saving,
+    sourcePolicy,
+  ]);
 
   function markDirty() {
     setDirty(true);
@@ -298,6 +297,8 @@ export function PolicyEditor({
   }
 
   function applySavedPolicy(policy: PolicyFile) {
+    // An unchanged save legitimately returns the same revision.
+    setSavedChange(JSON.stringify(policy) !== JSON.stringify(baseFile));
     setDefaultRule(editableRule("default", policy.default));
     setRules(policyToRows(policy));
     setVersion(policy.version);
@@ -396,7 +397,7 @@ export function PolicyEditor({
       </div>
 
       {feedback && <p className="success-note">{feedback}</p>}
-      {sourcePolicy && !current && (
+      {sourcePolicy && !current && !saving && (
         <p className="field-error" role="alert">
           {activeEditor
             ? "The policy changed or is unavailable. Copy your edits, cancel, and review the latest policy before saving."
@@ -417,6 +418,7 @@ export function PolicyEditor({
             <label>
               Policy version
               <input
+                disabled={saving}
                 inputMode="numeric"
                 value={version}
                 onChange={(event) => {
@@ -428,6 +430,7 @@ export function PolicyEditor({
             <label>
               Default approval
               <select
+                disabled={saving}
                 value={defaultRule.approval}
                 onChange={(event) => {
                   markDirty();
@@ -443,6 +446,7 @@ export function PolicyEditor({
             <label>
               Default risk
               <input
+                disabled={saving}
                 value={defaultRule.risk}
                 onChange={(event) => {
                   markDirty();
@@ -456,6 +460,7 @@ export function PolicyEditor({
             <label className="wide-field">
               Default reason
               <input
+                disabled={saving}
                 value={defaultRule.reason}
                 onChange={(event) => {
                   markDirty();
@@ -501,6 +506,7 @@ export function PolicyEditor({
               Tool pattern
               <input
                 aria-invalid={!isValidPattern(activeRule.pattern)}
+                disabled={saving}
                 placeholder="tool.name or provider.*"
                 value={activeRule.pattern}
                 onChange={(event) => {
@@ -514,6 +520,7 @@ export function PolicyEditor({
             <label>
               Approval
               <select
+                disabled={saving}
                 value={activeRule.approval}
                 onChange={(event) => {
                   markDirty();
@@ -528,6 +535,7 @@ export function PolicyEditor({
             <label>
               Risk
               <input
+                disabled={saving}
                 value={activeRule.risk}
                 onChange={(event) => {
                   markDirty();
@@ -540,6 +548,7 @@ export function PolicyEditor({
             <label className="wide-field">
               Reason
               <input
+                disabled={saving}
                 value={activeRule.reason}
                 onChange={(event) => {
                   markDirty();
@@ -553,7 +562,7 @@ export function PolicyEditor({
           {activeRule.approval === "required" &&
             approvers &&
             (approvers.users.length > 0 || approvers.groups.length > 0) && (
-              <fieldset className="notify-channel-fieldset">
+              <fieldset className="notify-channel-fieldset" disabled={saving}>
                 <legend>Approvers</legend>
                 {approvers.groups.length > 0 && (
                   <div className="checkbox-grid">
@@ -619,7 +628,7 @@ export function PolicyEditor({
             )}
           {activeRule.approval === "required" &&
             notificationChannels.length > 0 && (
-              <fieldset className="notify-channel-fieldset">
+              <fieldset className="notify-channel-fieldset" disabled={saving}>
                 <legend>Notify channels</legend>
                 <div className="checkbox-grid">
                   {notificationChannels.map((channel) => {
@@ -1325,8 +1334,22 @@ function PolicySimulator({
   const [reason, setReason] = useState(
     "Check how policy would decide this action.",
   );
-  const [trace, setTrace] = useState<PolicyDecisionTrace | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // An edit can supersede an in-flight simulation. Only show the answer for
+  // the current draft, even when polling rebuilds an identical policy object.
+  const draft = JSON.stringify([
+    policy,
+    toolName,
+    inputText,
+    metadataText,
+    reason,
+  ]);
+  const [result, setResult] = useState<{
+    draft: string;
+    error?: string;
+    trace?: PolicyDecisionTrace;
+  } | null>(null);
+  const trace = result?.draft === draft ? result.trace : undefined;
+  const error = result?.draft === draft ? result.error : undefined;
   const [running, setRunning] = useState(false);
 
   useEffect(() => {
@@ -1336,31 +1359,36 @@ function PolicySimulator({
 
   async function runSimulation(event: FormEvent) {
     event.preventDefault();
-    const parsedInput = validateJsonObject(inputText);
+    const parsedInput = parseJsonObject(inputText.trim() ? inputText : "{}");
     if (!parsedInput.ok) {
-      setError(`Input: ${parsedInput.error}`);
+      setResult({ draft, error: parsedInput.error });
       return;
     }
-    const parsedMetadata = validateJsonObject(metadataText);
-    if (!parsedMetadata.ok) {
-      setError(`Metadata: ${parsedMetadata.error}`);
+    const parsedMetadata = metadataText.trim()
+      ? parseJsonObject(metadataText, "Metadata")
+      : undefined;
+    if (parsedMetadata && !parsedMetadata.ok) {
+      setResult({ draft, error: parsedMetadata.error });
       return;
     }
-    setError(null);
+    setResult(null);
     setRunning(true);
     try {
       const response = await simulatePolicy({
         agentId: "policy-simulator",
-        input: parsedInput.value ?? {},
-        metadata: parsedMetadata.value,
+        input: parsedInput.value,
+        metadata: parsedMetadata?.value,
         policy,
         reason: reason.trim() || "Policy simulation",
         requestedBy: "local-policy-editor",
         toolName: toolName.trim(),
       });
-      setTrace(response.trace);
+      setResult({ draft, trace: response.trace });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setResult({
+        draft,
+        error: caught instanceof Error ? caught.message : String(caught),
+      });
     } finally {
       setRunning(false);
     }

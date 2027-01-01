@@ -12,6 +12,7 @@ const declaredCommunityGraph = [
   "/components/ToolIntegrationsCard.tsx",
   "/lib/actionproxy-client.ts",
   "/main.tsx",
+  "/strict-json.ts",
   "/types.ts",
 ] as const;
 const privatePathFragments = [

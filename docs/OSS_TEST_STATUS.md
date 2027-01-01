@@ -10,7 +10,12 @@ complete production authorization or compliance boundary.
 
 ## Current release status
 
-Community v0.1.1 is published as a protected annotated tag and a normal/latest
+See the [latest Community release](https://github.com/ActionProxy/actionproxy/releases/latest)
+for the current source archives and release notes.
+
+### Historical v0.1.1 checks
+
+Community v0.1.1 was published as a protected annotated tag and a
 [GitHub Release](https://github.com/ActionProxy/actionproxy/releases/tag/v0.1.1).
 Its two integration packages are published to npm with verified registry
 integrity, signatures, and SLSA provenance:
@@ -145,11 +150,11 @@ corepack pnpm smoke:mcp-package
 | Google Workspace downstream MCP reference | Exact top-level wheel URL and SHA-256 pin, checked-in policy/config review, 27/27 isolated safety tests on each supported Node major, demo-script syntax/build checks, and the MCP wrapper's deterministic child-process and exact-grant coverage | Post-release experimental validation: from the final clean archive, independently verify the pinned artifact and record its source/license review, then use a dedicated test account to prove a real read, zero draft effects before approval, exactly one draft after approval, rejection/cancellation with zero effects, send denial with no dispatch, audit validity, and sanitized cleanup |
 | Experimental `/mcp` | Metadata, OAuth challenge/binding, session, list/call, allow/approval/deny, replay, timeout, and hostile-output tests | No live external authorization-server/ChatGPT interoperability claim; keep the adapter experimental until that is tested |
 | ChatGPT Secure MCP Tunnel | Fake-launcher tests, secret-leak canaries, pinned installer tests, official-binary install/status/remove acceptance, and deterministic three-tool local smoke | Post-release experimental validation: one entitled ChatGPT workspace must complete the current-session allow/approve/deny, disconnect, recovery, persistence, and audit proof before any live interoperability claim |
-| Web console | Component and Community Playwright coverage for approval review, zero pre-approval effects, execution, rejection, denial, audit, recovery, responsive layout, and accessibility | Repeat the exact README path from the final clean archive; an uninvolved-developer repeat is post-release usability validation before any usability-completion claim |
+| Web console | Component and Community Playwright coverage for editing and expiring reviews, concurrent decisions, lost replies, zero pre-approval effects, SDK file execution and replay, denial, filtered audit downloads, policy and settings persistence, responsive layout and accessibility | Repeat the README path from the final clean archive. Independent usability and live-provider validation remain separate. |
 | Slack approvals | Mocked Slack API delivery plus signed approve/reject callback and approver-authorization tests | No complete real-workspace delivery and button callback acceptance is recorded for the final candidate |
 | Telegram approvals | Mocked Bot API delivery, webhook-secret, setup-link, identity mapping, approval callbacks, stale/replayed callback handling, configured Web UI origin/port propagation, and terminal card synchronization across Web/API and Telegram decisions; automated cases cover removal of callback buttons, multiple deliveries/resends, partial quorum, finalization during send, and bounded edit failure without changing the authoritative decision. A maintained Playwright E2E drives the real Community Web UI and Fastify lifecycle while capturing an isolated fake Bot API send/edit pair and exactly-once execution. | Run a complete public-HTTPS webhook approve/reject loop on the final candidate and verify the real Bot API terminal edit, retained status link, stale-button response, and deleted/inaccessible-message behavior; existing live evidence covers only historical bot setup/test-send |
 | Email outbox | File delivery, payload redaction, review-link resolution, integration routes, and Docker-visible outbox smoke | No additional provider work is required for the local outbox itself |
-| SMTP | Configuration/readiness and shared email-message behavior | Add an automated local fake-SMTP protocol test and perform a real delivery/open test before calling SMTP live-validated |
+| SMTP | Loopback SMTP tests capture the envelope, redaction, review link, CRLF and dot stuffing. They exercise refusal, disconnects, silence and acceptance before a failed QUIT. | Verify authenticated TLS delivery and open a message from a real provider before calling SMTP live-validated |
 
 Slack, Telegram, and SMTP may remain optional developer-preview channels only
 if their documentation states that the operator must validate the provider path.

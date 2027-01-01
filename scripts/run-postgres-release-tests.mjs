@@ -24,6 +24,7 @@ export function createPostgresReleaseTestArgs(reportPath) {
     '--config',
     'vitest.config.ts',
     '--no-file-parallelism',
+    '--reporter=default',
     '--reporter=json',
     `--outputFile=${reportPath}`,
     ...postgresReleaseTestFiles,

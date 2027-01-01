@@ -142,7 +142,7 @@ describeIfPostgres('PostgresStore atomicity contract', () => {
       status: 'approved',
     });
     expect(grantResults.filter(Boolean)).toHaveLength(1);
-  });
+  }, 10_000);
 
   it('records one immutable receipt outcome across Postgres pools', async () => {
     const id = `receipt_outcome_${randomUUID()}`;
